@@ -2,11 +2,70 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {STANDARD, aceAtLeast, advancementStrength, attackPressure, attackRating, combatEstimate, creatureRating, damageOutcomes, encounterThreat, formatCR, parseCR, parseDamage, recoveryOdds, referencePC, strike, traitAtLeast, volleyOdds, woundPenalty} from "../scripts/npc-math.mjs";
 import {BETTER_POWERS, addCastingEntry, compileCasting} from "../scripts/npc-casting.mjs";
-import {actorTrait, damageBenchmarks, makePreset, managedTags, npcRank, npcSource, sizeStrength} from "../scripts/npc-data.mjs";
+import {actorCombatProfile, actorTrait, damageBenchmarks, makePreset, managedTags, npcRank, npcSource, sizeStrength, withCombatContribution} from "../scripts/npc-data.mjs";
 import {setMagazineField} from "../scripts/npc-attack.mjs";
 import {powerCandidates} from "../scripts/npc-powers.mjs";
 
 const close = (value, expected) => assert.ok(Math.abs(value - expected) < 1e-9, `${value} != ${expected}`);
+
+test("combat profiles resolve referenced roll data once per modifier mode", t => {
+  const {game, CONFIG, Roll} = globalThis;
+  t.after(() => Object.assign(globalThis, {game, CONFIG, Roll}));
+  globalThis.game = {i18n: {localize: key => key}, modules: new Map()};
+  globalThis.CONFIG = {SWADE: {attributes: Object.fromEntries(
+    ["agility", "smarts", "spirit", "strength", "vigor"].map(key => [key, {long: key}]))}};
+  globalThis.Roll = {replaceFormulaData: (formula, data) => formula.replace(/@(\w+)/g, (_match, key) => data[key])};
+  const calls = [];
+  const stat = {die: {sides: 6}};
+  const actor = {
+    type: "npc", getFlag: () => false,
+    getRollData(modified) { calls.push(modified); return {str: "1d6", bonus: modified ? 5 : 1}; },
+    system: {attributes: {spirit: stat, vigor: stat}, wounds: {max: 0},
+      stats: {parry: {value: 5}, toughness: {value: 5, armor: 0}}},
+    itemTypes: {skill: [{name: "Fighting", system: {...stat, swid: "fighting"}}], power: [], weapon: []}
+  };
+  const weapon = damage => ({type: "weapon", isReadied: true, name: damage,
+    system: {rangeType: 2, damage, actions: {trait: "Fighting", dmgMod: "@bonus"}}});
+  actor.itemTypes.weapon = [weapon("@str+d6"), weapon("@str+d8"), weapon("2d4")];
+  const {profile} = actorCombatProfile(actor);
+  assert.deepEqual(calls, [true, false]);
+  assert.deepEqual(profile.attacks.map(({mode, damage}) => ({mode, damage})), [
+    {mode: "melee", damage: {dice: [6, 6], flat: 1}},
+    {mode: "melee", damage: {dice: [6, 8], flat: 1}},
+    {mode: "melee", damage: {dice: [4, 4], flat: 1}},
+  ]);
+});
+
+test("Extra training gives the archetype's focus d6, d8 or d10 without setting its rank", () => {
+  for (const [training, sides] of [["basic", 6], ["experienced", 8], ["elite", 10]]) {
+    const extra = makePreset("brute", "Legendary", "", undefined, false, undefined, training);
+    assert.equal(extra.skills.Fighting.sides, sides);
+    assert.equal(extra.attributes.strength.sides, sides);
+    assert.equal(extra.attributes.vigor.sides, sides);
+    assert.equal(extra.attributes.smarts.sides, 4);
+  }
+  assert.deepEqual(makePreset("brute", "Legendary", "", undefined, true, undefined, "basic"),
+    makePreset("brute", "Legendary", "", undefined, true));
+});
+
+test("manual contribution is additive strength and can rate an otherwise noncombatant", () => {
+  const noncombat = {...creatureRating({...STANDARD, attacks: []}, 4), warnings: [], rated: false, woundCap: 4};
+  assert.equal(withCombatContribution(noncombat, 0), noncombat);
+  const support = withCombatContribution(noncombat, 50);
+  close(support.strength, .5);
+  assert.equal(support.cr, -1);
+  assert.equal(support.rated, true);
+  const novice = {...creatureRating(referencePC(0), 4), warnings: [], rated: true, woundCap: 4};
+  close(withCombatContribution(novice, 25).strength, 1.25);
+});
+
+test("a Frenzy pool uses Parry for both Fighting dice and does not take recoil", () => {
+  const attack = {...STANDARD.attacks[0], trait: {sides: 8}, shots: 2, recoil: false};
+  const defender = {...STANDARD, parry: 7};
+  close(attackRating(attack, defender).hit, 1 - .75 ** 2);
+  close(attackRating({...attack, shots: 1}, defender).hit, .25);
+  assert.ok(attackRating(attack, defender, -2).wound < attackRating(attack, defender).wound);
+});
 
 test("aces use the full tail and Wild Cards keep the higher die with critical failures", () => {
   close(aceAtLeast(6, 6), 1 / 6);

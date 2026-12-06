@@ -1,4 +1,4 @@
-import {attackRating, attackTrait, hitChances, hitDamage, traitAtLeast, volleyOdds, woundPenalty, woundsFromHit} from "./npc-math.mjs";
+import {attackRating, attackTargetNumber, attackTrait, hitChances, hitDamage, traitAtLeast, volleyOdds, woundPenalty, woundsFromHit} from "./npc-math.mjs";
 
 // All randomness is local to the forecast. An unchanged roster gives a stable estimate.
 const TRIALS = 2048;
@@ -12,9 +12,26 @@ function shuffle(array, random) {
   }
 }
 
-function roundOrder(alive, grouped, random) {
+const CARD_COUNT = 54;
+const LOW_CARD_COUNT = 16; // Four suits each of ranks 2 through 5.
+const FIRST_JOKER = 52;
+const STANDARD_DECK = Array.from({length: CARD_COUNT}, (_, index) => index);
+
+export function drawInitiative(draw, initiative = {}) {
+  const {hasHesitant, hasImpLevelHeaded, hasLevelHeaded, hasQuick} = initiative;
+  let card = draw();
+  const count = hasImpLevelHeaded ? 3 : hasHesitant || hasLevelHeaded ? 2 : 1;
+  for (let i = 1; i < count; i++) {
+    const next = draw();
+    card = hasHesitant && Math.max(card, next) < FIRST_JOKER ? Math.min(card, next) : Math.max(card, next);
+  }
+  if (hasQuick && !hasHesitant) while (card < LOW_CARD_COUNT) card = draw();
+  return card;
+}
+
+function roundOrder(alive, grouped, usesCards, random) {
   const order = [...alive[0], ...alive[1]];
-  if (!grouped) {
+  if (!grouped && !usesCards) {
     shuffle(order, random);
     return order;
   }
@@ -26,6 +43,15 @@ function roundOrder(alive, grouped, random) {
   }
   const turns = [...blocks.values()];
   shuffle(turns, random);
+  if (usesCards) {
+    let deck = [];
+    const draw = () => {
+      if (!deck.length) { deck = [...STANDARD_DECK]; shuffle(deck, random); }
+      return deck.pop();
+    };
+    return turns.map(block => ({block, card: drawInitiative(draw, (block.find(unit => unit.groupLeader) ?? block[0]).initiative)}))
+      .sort((a, b) => b.card - a.card).flatMap(({block}) => block);
+  }
   return turns.flat();
 }
 
@@ -72,7 +98,7 @@ function attackChoices(profile, target, cap) {
       let volleys, volleyMass;
       if (attack.shots > 1) {
         const trait = attackTrait(attack, target, -penalty - (attack.recoil ? 2 : 0));
-        volleys = volleyOdds(trait, 4, attack.shots);
+        volleys = volleyOdds(trait, attackTargetNumber(attack, target), attack.shots);
         volleyMass = volleys.map(v => v.chance);
       }
       choices.push({pressure, resource: attack.resource, normal, raised, chance, volleys, volleyMass});
@@ -108,11 +134,13 @@ export function forecastEncounter(sides, cap = 0, {trials = TRIALS, seed = 32003
     if (!profiles.has(signature)) profiles.set(signature, profiles.size);
     const pools = Object.fromEntries(entry.profile.attacks.filter(a => a.resource)
       .map(({resource}) => [resource.key, resource.capacity]));
-    return {id: profiles.get(signature), side, group: entry.group, profile: entry.profile, wounds: entry.wounds ?? 0,
+    return {id: profiles.get(signature), side, group: entry.group, groupLeader: entry.groupLeader, initiative: entry.initiative,
+      profile: entry.profile, wounds: entry.wounds ?? 0,
       shaken: !!entry.shaken, fatigue: entry.fatigue ?? 0, bennies: entry.bennies ?? entry.profile.bennies,
       pools: {...pools, ...entry.pools}};
   }));
   const grouped = units.some(unit => unit.group != null);
+  const usesCards = units.some(unit => Object.values(unit.initiative ?? {}).some(Boolean));
   const matches = new Map();
   function choose(attacker, defender, malus) {
     const key = attacker.id * profiles.size + defender.id;
@@ -125,7 +153,7 @@ export function forecastEncounter(sides, cap = 0, {trials = TRIALS, seed = 32003
     shuffle(roster, random); // Pick initial focus independently of tracker display order.
     const alive = sides.map((_, side) => roster.filter(unit => unit.side === side && unit.wounds <= unit.profile.wounds));
     for (let round = 0; round < ROUND_LIMIT && alive[0].length && alive[1].length; round++) {
-      const order = roundOrder(alive, grouped, random);
+      const order = roundOrder(alive, grouped, usesCards, random);
       let canContinue = false;
       for (const unit of order) {
         if (unit.wounds > unit.profile.wounds) continue;

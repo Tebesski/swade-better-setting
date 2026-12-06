@@ -4,25 +4,35 @@ import {wrapMethod} from "./integrations.mjs";
 
 const ARMOR_SETTING = "armorStrengthPenalties";
 const ENCUMBRANCE_SETTING = "effectEncumbrance";
-const STATUS = sbsI18n("swade-better-setting.UI.encumbered_2ef998271f");
+const STATUS = "encumbered";
 const AUTO = "weightEncumbered";
 const OVERRIDE = "encumbranceDismissed";
 const OVERLOAD = "encumbranceOverload";
 const FATIGUE_MODIFIER = "Encumbered (Resist Fatigue)";
 const PACE_TYPES = ["ground", "fly", "swim", "burrow"];
 const WEIGHT_ITEMS = new Set(["armor", "weapon", "shield", "gear", "consumable"]);
-const WEIGHT_FIELDS = ["weight", "quantity", sbsI18n("swade-better-setting.UI.equipStatus_fff032c7a5")];
+const WEIGHT_FIELDS = ["weight", "quantity", "equipStatus"];
 const pending = new Map();
 const fatigueRolls = new Set();
 
 const enabled = key => game.settings.get(MODULE_ID, key);
 const creature = actor => actor && !actor.pack && ["character", "npc"].includes(actor.type);
 const encumbered = actor => actor.statuses.has(STATUS);
-const carry = actor => actor.system.details.encumbrance;
-const overloaded = actor => carry(actor).max > 0 && carry(actor).value >= 3 * carry(actor).max;
+const bulkLoad = actor => game.modules.get("swade-grid-inventory")?.api?.getBulkLoad?.(actor);
+const carry = actor => bulkLoad(actor) ?? actor.system.details.encumbrance;
+const overloaded = ({value, max, maximum}) => maximum === undefined
+  ? max > 0 && value >= 3 * max : value > maximum;
 const loadState = actor => actor.isToken ? actor.token : actor;
 const ownsAutomation = actor => game.users.activeGM?.isSelf ??
   game.users.find(user => user.active && actor.testUserPermission(user, "OWNER"))?.isSelf;
+
+export function encumbranceFromEffect(actor) {
+  return enabled(ENCUMBRANCE_SETTING) ? encumbered(actor) : undefined;
+}
+
+function dismissalLoad({value: weight, max: capacity, maximum}) {
+  return {weight, capacity, mode: maximum === undefined ? "weight" : "bulk"};
+}
 
 export function registerEncumbranceSettings() {
   game.settings.register(MODULE_ID, ARMOR_SETTING, {
@@ -62,7 +72,7 @@ function preparePenalties(actor) {
     }
   }
   const hasEffect = enabled(ENCUMBRANCE_SETTING) && encumbered(actor);
-  const heavyLoad = hasEffect && overloaded(actor);
+  const heavyLoad = hasEffect && overloaded(carry(actor));
   if (hasEffect) pace.running.mod -= 2;
   for (const key of PACE_TYPES) {
     if (pace[key] === null) continue;
@@ -90,21 +100,29 @@ function schedule(actor, {dismiss = false, recalculate = false, check = false} =
   const uuid = actor.uuid;
   // Deleting an effect also prepares the actor. Remember the load at deletion
   // so that this refresh does not itself undo the manual removal.
-  const {value: weight, max: capacity} = carry(actor);
-  const dismissedLoad = dismiss ? {weight, capacity} : null;
-  const previous = pending.get(uuid) ?? Promise.resolve();
-  const operation = previous.then(async () => {
+  const dismissedLoad = dismiss ? dismissalLoad(carry(actor)) : null;
+  const previous = pending.get(uuid);
+  // Embedded document batches report one change per item. Merge ordinary work
+  // that has not started, keeping manual dismissals in their original order.
+  if (previous && !previous.started && !previous.dismissedLoad && !dismissedLoad) {
+    previous.recalculate ||= recalculate;
+    previous.check ||= check;
+    return;
+  }
+  const job = {dismissedLoad, recalculate, check, started: false};
+  job.promise = (previous?.promise ?? Promise.resolve()).then(async () => {
+    job.started = true;
     const document = loadState(actor);
     if (!ownsAutomation(actor) || document.collection?.get(document.id) !== document) return;
-    await syncEffect(actor, {dismissedLoad, recalculate});
-    if (check) await checkOverload(actor);
+    await syncEffect(actor, job);
+    if (job.check) await checkOverload(actor);
   }).catch(error => console.error(`${MODULE_ID} | Could not update encumbrance for ${actor.name}`, error));
-  pending.set(uuid, operation);
-  void operation.finally(() => { if (pending.get(uuid) === operation) pending.delete(uuid); });
+  pending.set(uuid, job);
+  void job.promise.then(() => { if (pending.get(uuid) === job) pending.delete(uuid); });
 }
 
 function scheduleActorAndTokens(actor, options) {
-  if (!creature(actor)) return;
+  if (!creature(actor) || game.users.activeGM?.isSelf === false) return;
   schedule(actor, options);
   if (actor.isToken) return;
   // Foundry refreshes unlinked actors when their base Actor changes, without emitting updateActor for them.
@@ -116,8 +134,9 @@ function scheduleActorAndTokens(actor, options) {
 async function syncEffect(actor, {dismissedLoad, recalculate}) {
   const document = loadState(actor);
   const automatic = actor.effects.find(effect => effect.getFlag(MODULE_ID, AUTO));
-  const {value: weight, max: capacity} = carry(actor);
-  const overweight = enabled(ENCUMBRANCE_SETTING) && weight > capacity;
+  const load = carry(actor);
+  const overweight = enabled(ENCUMBRANCE_SETTING) && load.value > load.max;
+  const current = dismissalLoad(load);
   let dismissed = document.getFlag(MODULE_ID, OVERRIDE);
   if (dismissedLoad && overweight && !encumbered(actor)) {
     dismissed = dismissedLoad;
@@ -125,10 +144,11 @@ async function syncEffect(actor, {dismissedLoad, recalculate}) {
   }
   if (dismissed === true && overweight && !recalculate) {
     // Older worlds only recorded that the effect had been removed.
-    dismissed = {weight, capacity};
+    dismissed = current;
     await document.setFlag(MODULE_ID, OVERRIDE, dismissed);
   }
-  if (dismissed && (!overweight || recalculate || dismissed.weight !== weight || dismissed.capacity !== capacity)) {
+  if (dismissed && (!overweight || (recalculate && current.mode === "weight") || dismissed.weight !== current.weight ||
+    dismissed.capacity !== current.capacity || (dismissed.mode ?? "weight") !== current.mode)) {
     await document.unsetFlag(MODULE_ID, OVERRIDE);
     dismissed = false;
   }
@@ -143,7 +163,7 @@ async function syncEffect(actor, {dismissedLoad, recalculate}) {
   }
 
   const clock = document.getFlag(MODULE_ID, OVERLOAD);
-  if (overweight && overloaded(actor) && encumbered(actor)) {
+  if (overweight && overloaded(load) && encumbered(actor)) {
     if (!clock) await document.setFlag(MODULE_ID, OVERLOAD, {since: game.time.worldTime});
   } else if (clock) await document.unsetFlag(MODULE_ID, OVERLOAD);
 }
@@ -178,7 +198,8 @@ async function resistOverload(actor) {
     content: `<p>${sbsI18n("swade-better-setting.UI.TheVigortestfailedApplyone_89d3a6a152")}</p>`,
     yes: {label: sbsI18n("swade-better-setting.UI.ApplyFatigue_50e68bd065")}, no: {label: sbsI18n("swade-better-setting.UI.Dismiss_48845bff33"), default: true}
   });
-  if (!confirmed || !enabled(ENCUMBRANCE_SETTING) || actor.system.status.isIncapacitated) return;
+  if (!confirmed || !enabled(ENCUMBRANCE_SETTING) || !encumbered(actor) || !overloaded(carry(actor))
+    || actor.system.status.isIncapacitated) return;
   const {fatigue} = actor.system;
   if (fatigue.value >= fatigue.max) await actor.toggleStatusEffect("incapacitated", {active: true});
   else await actor.update({"system.fatigue.value": fatigue.value + 1});
@@ -201,7 +222,7 @@ export function installEncumbrance() {
   const descriptor = Object.getOwnPropertyDescriptor(creatureModel, "encumbered");
   Object.defineProperty(creatureModel, "encumbered", {...descriptor, get() {
     // Let SWADE's rolls and derived Pace consume exactly one source of encumbrance.
-    return enabled(ENCUMBRANCE_SETTING) ? encumbered(this.parent) : descriptor.get.call(this);
+    return encumbranceFromEffect(this.parent) ?? descriptor.get.call(this);
   }});
   Hooks.on("swadeActorPrepareDerivedData", preparePenalties);
 
@@ -214,18 +235,28 @@ export function installEncumbrance() {
     return original(attribute, {...options, additionalMods: [...(options.additionalMods ?? []), modifier]});
   });
 
+  let activeGM;
   Hooks.once("ready", () => {
+    activeGM = game.users.activeGM?.id;
     refreshActors();
     void installToolsCompatibility().catch(error => console.error(`${MODULE_ID} | SWADE Tools encumbrance compatibility failed`, error));
   });
   Hooks.on("canvasReady", canvas => { for (const actor of sceneActors(canvas.scene)) schedule(actor); });
-  Hooks.on("userConnected", () => { if (game.user.isActiveGM) refreshActors(); });
+  Hooks.on("swadeGridInventoryCarrySettingsChanged", actor => schedule(actor));
+  Hooks.on("userConnected", () => {
+    const nextGM = game.users.activeGM?.id;
+    if (nextGM !== activeGM && game.user.isActiveGM) refreshActors();
+    activeGM = nextGM;
+  });
   Hooks.on("createActor", actor => scheduleActorAndTokens(actor));
   Hooks.on("updateActor", (actor, changes) => scheduleActorAndTokens(actor, {
     recalculate: foundry.utils.hasProperty(changes, "system.attributes.strength")
   }));
-  for (const hook of [sbsI18n("swade-better-setting.UI.createToken_eb21103a1f"), sbsI18n("swade-better-setting.UI.updateToken_0a526b9437")]) Hooks.on(hook, token => schedule(token.actor));
-  for (const hook of [sbsI18n("swade-better-setting.UI.createItem_2be87307d5"), sbsI18n("swade-better-setting.UI.deleteItem_0259ed622a")]) {
+  Hooks.on("createToken", token => schedule(token.actor));
+  Hooks.on("updateToken", (token, changes) => {
+    if (Object.keys(changes).some(key => !["_id", "x", "y", "rotation"].includes(key))) schedule(token.actor);
+  });
+  for (const hook of ["createItem", "deleteItem"]) {
     Hooks.on(hook, item => scheduleActorAndTokens(item.actor, {recalculate: WEIGHT_ITEMS.has(item.type)}));
   }
   Hooks.on("updateItem", (item, changes) => scheduleActorAndTokens(item.actor, {
@@ -241,11 +272,22 @@ export function installEncumbrance() {
   });
   Hooks.on("updateWorldTime", (_time, delta) => {
     if (!enabled(ENCUMBRANCE_SETTING) || !game.user.isActiveGM || delta <= 0) return;
+    const actors = new Set();
+    for (const actor of game.actors) {
+      if (actor.getFlag(MODULE_ID, OVERLOAD) && (actor.type === "character" || actor.hasPlayerOwner)) actors.add(actor);
+    }
+    const scene = game.scenes.viewed ?? game.scenes.active;
+    for (const token of scene?.tokens ?? []) {
+      const document = token.actorLink ? token.baseActor : token;
+      // A synthetic actor stores its overload clock on its TokenDocument.
+      // Avoid constructing actors for ordinary tokens when world time advances.
+      if (document?.getFlag(MODULE_ID, OVERLOAD) && token.actor) actors.add(token.actor);
+    }
+    if (!actors.size) return;
     const inCombat = new Set(game.combats.filter(combat => combat.started)
       .flatMap(combat => combat.combatants.map(combatant => combatant.actor?.uuid)));
-    const actors = new Set([...game.actors.filter(actor => actor.hasPlayerOwner || actor.type === "character"), ...sceneActors()]);
     for (const actor of actors) {
-      if (creature(actor) && !inCombat.has(actor.uuid) && loadState(actor).getFlag(MODULE_ID, OVERLOAD)) schedule(actor, {check: true});
+      if (!inCombat.has(actor.uuid)) schedule(actor, {check: true});
     }
   });
 }

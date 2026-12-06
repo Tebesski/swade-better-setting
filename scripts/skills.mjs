@@ -22,10 +22,37 @@ export const STANDARD_SKILLS = [
 export const normalizeName = value => String(value ?? "").normalize("NFKC").trim().replace(/\s+/gu, " ").toLocaleLowerCase();
 export const slug = value => normalizeName(value).replace(/[^\p{L}\p{N}]+/gu, "-");
 
+function swadeSkillId(name) {
+  return globalThis.game?.swade?.util?.slugify?.(name) ?? slug(name);
+}
+
+function localizedPlaceholderSkillId() {
+  const defaultName = globalThis.game?.i18n?.localize?.("TYPES.Item.skill");
+  return defaultName ? swadeSkillId(defaultName) : "skill";
+}
+
+function hasPlaceholderSkillId(swid, localizedId) {
+  return !swid || swid === "none" || swid === "skill" || swid === localizedId;
+}
+
+export function legacyParrySkill(skills, swid) {
+  if (!swid) return undefined;
+  // A draft saved under its initial name can retain the generic skill ID.
+  const localizedId = localizedPlaceholderSkillId();
+  const matches = skills.filter(skill =>
+    hasPlaceholderSkillId(skill.system.swid, localizedId) && swadeSkillId(skill.name) === swid);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function skillData(document) {
   const data = document.toObject ? document.toObject() : structuredClone(document);
   for (const key of ["_id", "_stats", "folder", "sort", "ownership"]) delete data[key];
-  if (data.flags && data.type === "skill") delete data.flags[MODULE_ID];
+  if (data.type === "skill") {
+    if (data.flags) delete data.flags[MODULE_ID];
+    if (data.system && hasPlaceholderSkillId(data.system.swid, localizedPlaceholderSkillId())) {
+      data.system.swid = swadeSkillId(data.name) || "none";
+    }
+  }
   return data;
 }
 

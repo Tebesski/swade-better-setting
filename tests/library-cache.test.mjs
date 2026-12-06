@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {librarySkills} from "../scripts/library.mjs";
+import {librarySkills, processPendingSkills} from "../scripts/library.mjs";
 
 test("skills reuse live documents, share reads, fetch only missing IDs, and retry failures", async () => {
   const cached = new Map(), records = new Map();
@@ -38,4 +38,19 @@ test("skills reuse live documents, share reads, fetch only missing IDs, and retr
   fail = false;
   assert.deepEqual((await librarySkills()).map(item => item.id), ["b"]);
   delete globalThis.game;
+});
+
+test("the startup skill recovery leaves untouched synthetic actors lazy", async t => {
+  const original = globalThis.game;
+  t.after(() => { globalThis.game = original; });
+  const inspected = [];
+  const token = (id, items) => ({delta: {_source: {items}}, get actor() {
+    inspected.push(id);
+    return {items: []};
+  }});
+  globalThis.game = {users: {activeGM: {id: "gm"}}, user: {id: "gm"}, actors: [],
+    scenes: [{tokens: [token("untouched", []), token("ordinary", [{type: "skill"}]),
+      token("pending", [{flags: {"swade-better-setting": {pendingLibrary: true}}}])]}]};
+  await processPendingSkills();
+  assert.deepEqual(inspected, ["pending"]);
 });

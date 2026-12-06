@@ -1,8 +1,8 @@
 @import url("./porcelain.css");
 @import url("./party.css");
-@import url("./advanced-targeting.css");
 @import url("./chat.css");
 @import url("./scene-controls.css");
+@import url("./item-browser.css");
 
 /* Apply SWADE's inventory icon styles without adding layout boxes to the row. */
 .swade .sbs-native-chat-icon, .swade .sbs-native-chat-icon > .inventory { display: contents; }
@@ -14,8 +14,6 @@
 /* Keep the open modifier menu above the HUD forecast, while allowing specialized menus to set their own layer. */
 :where(.application.swade.roll-dialog .presets > .dropdown:not(.collapsed)) { z-index: 1; }
 .application.swade.roll-dialog .presets > .dropdown { transition: none; }
-.sbs-illumination-settings > .form-group[hidden] { display: none !important; }
-.sbs-illumination-settings > summary { cursor: pointer; font-weight: bold; margin-block: 8px; }
 
 .sbs-picker .window-content { padding: 12px; }
 .sbs-improvised-builder [hidden] { display: none !important; }
@@ -78,7 +76,6 @@
   scrollbar-gutter: stable;
 }
 .application.swade.roll-dialog .sbs-scroll-modifiers > .modifier-entry {
-  min-height: var(--sbs-modifier-row-height, 0px);
   align-items: center;
 }
 .application.swade.roll-dialog .presets + .bcs-roll-picker { margin-top: calc(5px - var(--spacer-16, 16px)); }
@@ -540,6 +537,17 @@ label.float-label.sbs-trait-field > span { grid-column: 1 / -1; }
 .sbs-npc-features select { min-width: 0; max-width: 11em; }
 .sbs-npc-traits { grid-area: traits; border-inline-start: 1px solid var(--color-border-light-tertiary); padding-inline-start: 8px; scrollbar-gutter: stable; }
 .sbs-npc-traits > h2 { margin: 0 0 5px; font: inherit; font-size: 1.1em; font-weight: 700; color: inherit; }
+.sbs-npc-training { display: flex; align-items: center; gap: 6px; margin-block-end: 5px; }
+.sbs-npc-training select { width: auto; min-width: 0; }
+.sbs-npc-feature-impact { display: block; margin-block-start: 6px; padding: 4px 6px; border-inline-start: 2px solid currentColor; }
+.sbs-npc-balance-settings input[data-combat-contribution] { inline-size: 4.5rem; }
+.sbs-npc-odds { width: 100%; font-variant-numeric: tabular-nums; }
+.sbs-npc-odds :is(th, td) { padding: 3px 4px; }
+.sbs-npc-odds :is(th, td):not(:first-child) { text-align: end; }
+.sbs-npc-odds th { text-align: start; }
+.sbs-npc-odds tbody th[scope="row"] { font-weight: normal; overflow-wrap: anywhere; }
+.sbs-npc-odds th[scope="rowgroup"] { background: color-mix(in srgb, var(--color-text-primary) 7%, transparent); }
+.sbs-npc-balance-warnings { margin-block: 5px; padding-inline-start: 18px; }
 .sbs-npc-primary { grid-template-columns: auto minmax(0, 12rem) auto; align-items: center; justify-content: start; margin-block-end: 6px; }
 .sbs-npc-primary > label { grid-column: auto; }
 .sbs-npc-builder-footer { display: flex; align-items: center; justify-content: space-between; gap: 6px; }

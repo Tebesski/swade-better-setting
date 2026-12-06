@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {BestiaryCatalog, catalogRow} from "../scripts/bestiary-catalog.mjs";
 import {hasWoundAdjustment, inWoundRange} from "../scripts/bestiary-data.mjs";
+import {loadItemCatalog} from "../scripts/item-browser-catalog.mjs";
+import {matchesItemFacet, parseBulkBound} from "../scripts/item-browser-data.mjs";
+import {itemChoices} from "../scripts/npc-catalog.mjs";
 
 test("authored Bestiary filters use index projections, including item effects and additional stats", async () => {
   const tagged = tag => ({"swade-better-effects": {tags: [tag]}});
@@ -102,4 +105,86 @@ test("prepared Bestiary reads are bounded and stop when the requesting window cl
   });
   assert.deepEqual(reads, [8, 8]);
   assert.equal(seen.length, 16);
+});
+
+test("world NPC facets refresh after changes and skip player-hidden effects", async t => {
+  const oldGame = globalThis.game;
+  t.after(() => { globalThis.game = oldGame; });
+  const hidden = {name: "Hidden ward", flags: {"swade-better-effects": {hideFromPlayers: true, tags: ["secret"]}},
+    system: {changes: [{key: "sbe.modifyFlag", type: "add", value: "secret-change"}]}};
+  const npc = {id: "npc", uuid: "Actor.npc", name: "NPC", type: "npc", items: [{type: "skill", name: "Notice"}],
+    system: {wounds: {max: 1}}, effects: [hidden], testUserPermission: () => true};
+  globalThis.game = {user: {isGM: false}, actors: new Map([[npc.id, npc]])};
+  const row = catalogRow(npc, {key: "world"});
+  const catalog = new BestiaryCatalog(assert.fail);
+  await catalog.loadFacets([row], ["wounds"], () => true);
+  assert.equal(catalog.wounds.get(row.uuid), 1);
+  assert.equal(catalog.facets(row), undefined, "A wounds-only filter does not build the authored facets");
+  await catalog.loadFacets([row], ["effect", "skill", "flag"], () => true);
+  assert.ok(catalog.facets(row).get("skill").has("notice"));
+  assert.equal(catalog.facets(row).has("effect"), false);
+  assert.equal(catalog.facets(row).has("flag"), false);
+  npc.items[0].name = "Athletics";
+  npc.system.wounds.max = 3;
+  game.user.isGM = true;
+  catalog.forget(row.uuid);
+  await catalog.loadFacets([row], ["effect", "skill", "wounds"], () => true);
+  assert.deepEqual([...catalog.facets(row).get("skill").keys()], ["athletics"]);
+  assert.ok(catalog.facets(row).get("effect").has("hidden ward"));
+  assert.equal(catalog.wounds.get(row.uuid), 3);
+});
+
+test("NPC Builder caps concurrent pack reads and skips visibly irrelevant item packs", async t => {
+  const oldGame = globalThis.game;
+  t.after(() => { globalThis.game = oldGame; });
+  let active = 0, peak = 0;
+  const packs = Array.from({length: 9}, (_, index) => ({
+    visible: true, documentName: "Item", collection: `test.pack${index}`, title: `Pack ${index}`,
+    getUuid: id => `Compendium.test.pack${index}.Item.${id}`,
+    async getIndex() {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+      return [{type: "hindrance", _id: "item", name: `Item ${index}`}];
+    }
+  }));
+  packs.push({visible: true, documentName: "Item", collection: "test.other", indexed: true,
+    index: [{type: "gear"}], getIndex: () => assert.fail("Irrelevant pack was read")});
+  globalThis.game = {packs, items: []};
+  const choices = await itemChoices("hindrance");
+  assert.equal(choices.length, 9);
+  assert.equal(peak, 4);
+});
+
+test("item browser preserves cached sources and projects live effect statuses", async t => {
+  const {game, CONFIG} = globalThis;
+  t.after(() => Object.assign(globalThis, {game, CONFIG}));
+  const pack = {documentName: "Item", collection: "world.test", title: "Test", testUserPermission: () => true,
+    getUuid: id => `Compendium.world.test.Item.${id}`,
+    index: new Map([["item", {_id: "item", type: "gear", name: "Relic",
+      effects: [{_id: "effect", name: "Indexed effect", statuses: ["vulnerable"]}]}]]),
+    getIndex: async () => { throw Error("Unavailable"); }};
+  globalThis.CONFIG = {statusEffects: []};
+  globalThis.game = {modules: new Map(), user: {}, packs: [pack], items: [], actors: [
+    {name: "Actor", items: [], testUserPermission: () => true,
+      effects: [{name: "Live effect", uuid: "Actor.test.ActiveEffect.test", statuses: new Set(["shaken"])}]}
+  ]};
+  const failures = [];
+  const {rows} = await loadItemCatalog("effect", {world: "World", conditions: "Conditions", active: () => true,
+    onError: (source, error) => failures.push([source.title, error.message])});
+  assert.deepEqual(failures, [["Test", "Unavailable"]]);
+  assert.deepEqual(rows.map(row => [row.name, row.facets.flag]), [
+    ["Live effect", ["shaken"]], ["Indexed effect", ["vulnerable"]]
+  ]);
+});
+
+test("item browser Bulk bounds accept Light and zero distinctly", () => {
+  assert.deepEqual(["l", " L ", "0.1", "0", "2", "", "-", "-1", "2.5"].map(parseBulkBound),
+    [0.1, 0.1, 0.1, 0, 2, null, null, null, null]);
+  const field = {key: "bulk", mode: "bulk"};
+  const values = [0, 0.1, 1];
+  for (const text of ["0", "L"]) {
+    const bound = parseBulkBound(text);
+    assert.deepEqual(values.filter(bulk => matchesItemFacet({bulk}, field, {min: bound, max: bound})), [bound]);
+  }
 });

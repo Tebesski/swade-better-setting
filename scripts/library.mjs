@@ -8,6 +8,7 @@ export const isPrimaryGM = () => game.users.activeGM?.id === game.user.id;
 export const getPack = () => game.packs.get(PACK_ID);
 
 export function initializeLibrary() {
+  if (!isPrimaryGM()) return Promise.resolve(getPack());
   if (initialization) return initialization;
   initialization = initialize().catch(error => { initialization = undefined; throw error; });
   return initialization;
@@ -15,7 +16,6 @@ export function initializeLibrary() {
 
 async function initialize() {
   let pack = getPack();
-  if (!isPrimaryGM()) return pack;
   if (!pack) {
     pack = await foundry.documents.collections.CompendiumCollection.createCompendium({
       name: PACK_NAME, label: sbsI18n("swade-better-setting.UI.BetterSettingSkills_94dd9dc19b"), type: "Item", system: "swade",
@@ -23,7 +23,7 @@ async function initialize() {
     });
   }
   if (!game.settings.get(MODULE_ID, "libraryInitialized")) {
-    const existing = await pack.getDocuments();
+    const existing = await pack.getIndex();
     const sourcePack = game.packs.get("swade-core-rules.swade-skills") ?? game.packs.get("swade.skills");
     const source = await sourcePack?.getDocuments() ?? [];
     const names = new Set(existing.map(item => normalizeName(item.name)));
@@ -93,7 +93,14 @@ export async function processPendingSkill(item) {
 
 export async function processPendingSkills() {
   if (!isPrimaryGM()) return;
-  const actors = new Set(game.actors.contents);
-  for (const scene of game.scenes) for (const token of scene.tokens) if (!token.actorLink && token.actor) actors.add(token.actor);
-  for (const actor of actors) for (const item of actor.items) await processPendingSkill(item);
+  const isPending = item => item.type === "skill" && item.flags?.[MODULE_ID]?.pendingLibrary;
+  const pending = [];
+  for (const actor of game.actors) for (const item of actor.items) if (isPending(item)) pending.push(item);
+  for (const scene of game.scenes) for (const token of scene.tokens) {
+    // Inherited skills are handled with their base Actor. Accessing token.actor
+    // can construct a synthetic actor, so inspect authored item deltas first.
+    if (token.actorLink || !token.delta?._source.items?.some(item => item.flags?.[MODULE_ID]?.pendingLibrary)) continue;
+    for (const item of token.actor?.items ?? []) if (isPending(item)) pending.push(item);
+  }
+  for (const item of pending) await processPendingSkill(item);
 }

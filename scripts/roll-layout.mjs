@@ -1,22 +1,15 @@
-import {t as sbsI18n} from "./i18n.mjs";
 const bindings = new WeakMap();
 const targetTooltips = new WeakMap();
+const targetSummaries = new WeakMap();
 
-function updateTargetTooltips(root) {
-  for (const section of root.querySelectorAll(".sbs-roll-targets")) {
-    const list = section.querySelector(".sbs-roll-target-list");
-    if (list.scrollWidth > list.clientWidth + 1) {
-      section.dataset.tooltipHtml = targetTooltips.get(section);
-      delete section.dataset.tooltipText;
-      section.dataset.tooltipDirection = "UP";
-      section.dataset.tooltipClass = "sbs-roll-target-tooltip";
-    } else {
-      delete section.dataset.tooltipHtml;
-      delete section.dataset.tooltipText;
-      delete section.dataset.tooltipDirection;
-      delete section.dataset.tooltipClass;
-    }
-  }
+function prepareTargetTooltip({currentTarget: section}) {
+  const list = section.querySelector(".sbs-roll-target-list");
+  // Pointerover arrives before Foundry's pointerenter tooltip handler.
+  if (list && list.scrollWidth > list.clientWidth + 1) {
+    section.dataset.tooltipHtml = targetTooltips.get(section);
+    section.dataset.tooltipDirection = "UP";
+    section.dataset.tooltipClass = "sbs-roll-target-tooltip";
+  } else delete section.dataset.tooltipHtml;
 }
 
 function rollTargets(root) {
@@ -27,13 +20,17 @@ function rollTargets(root) {
   const tokens = (targets.length ? targets : selected).filter(token => token.visible !== false && token.isVisible !== false
     && (!token.document.hidden || game.user.isGM));
   const status = tokens.length ? targets.length ? "TARGETS" : "SELECTED" : "NO TARGET";
+  const summary = JSON.stringify([status, ...tokens.map(token => [token.name, token.document.texture.src])]);
   for (const button of buttons) {
     let section = button.querySelector(".sbs-roll-targets");
     if (!section) {
       section = root.ownerDocument.createElement("span");
       section.className = "sbs-roll-targets";
+      section.addEventListener("pointerover", prepareTargetTooltip);
       button.append(section);
     }
+    if (targetSummaries.get(section) === summary) continue;
+    targetSummaries.set(section, summary);
     const caption = root.ownerDocument.createElement("strong");
     caption.textContent = status + (tokens.length ? ":" : "");
     const list = root.ownerDocument.createElement("span");
@@ -61,7 +58,6 @@ function rollTargets(root) {
     targetTooltips.set(section, tooltip.outerHTML);
     section.setAttribute("aria-label", status + (tokens.length ? ": " + tokens.map(token => token.name).join(", ") : ""));
   }
-  updateTargetTooltips(root);
 }
 
 export function installRollLayout() {
@@ -80,9 +76,10 @@ export function installRollLayout() {
   Hooks.on("renderApplicationV2", (app, root) => {
     release(app);
     if (!root.matches(".swade.roll-dialog")) return;
+    const content = root.querySelector(".window-content");
+    if (!content) return;
     root.querySelector(".form-footer [data-action=close]")?.remove();
     root.querySelector(".form-footer")?.classList.add("sbs-roll-footer");
-    const content = root.querySelector(".window-content");
     let body = content.querySelector(":scope > .sbs-roll-body");
     if (!body) {
       body = root.ownerDocument.createElement("div");
@@ -100,40 +97,37 @@ export function installRollLayout() {
     dialogs.add(app);
     rollTargets(root);
     const list = root.querySelector("ul.modifiers");
-    if (!list) return;
-    list.classList.add("sbs-scroll-modifiers");
-    const binding = {frame: null, rows: new Set()};
+    list?.classList.add("sbs-scroll-modifiers");
+    const binding = {frame: null, rows: new Set(), height: 0};
     const measure = () => {
       binding.frame = null;
-      if (!list.isConnected) return;
-      updateTargetTooltips(root);
-      const bounds = root.getBoundingClientRect();
-      for (const menu of root.querySelectorAll(".presets > .dropdown:not(.collapsed)")) {
+      if (!root.isConnected) return;
+      const menus = root.querySelectorAll(".presets > .dropdown:not(.collapsed)");
+      const bottom = menus.length ? Math.min(window.innerHeight - 12, root.getBoundingClientRect().bottom - 12) : 0;
+      for (const menu of menus) {
         const selections = menu.querySelector(".selections");
         if (!selections) continue;
-        const bottom = Math.min(window.innerHeight - 12, bounds.bottom - 12);
         const available = Math.max(40, bottom - selections.getBoundingClientRect().top - 12);
         const cap = Math.min(300, available) + "px";
         if (selections.style.maxHeight !== cap) selections.style.maxHeight = cap;
         selections.style.paddingBottom = "6px";
       }
-      const top = Math.max(8, Math.min(bounds.top, window.innerHeight - bounds.height - 8));
-      if (Math.abs(top - bounds.top) > 1) app.setPosition({top});
-      const rows = [...list.querySelectorAll(":scope > .modifier-entry")].filter(row => !row.hidden);
-      const observed = new Set(rows.slice(0, 4));
+      const position = app.position;
+      const scale = position?.scale || 1;
+      if (binding.height && Number.isFinite(position?.top)) {
+        const top = Math.max(8, Math.min(position.top, window.innerHeight - binding.height * scale - 8));
+        if (Math.abs(top - position.top) > 1) app.setPosition({top});
+      }
+      if (!list) return;
+      const rows = list.querySelectorAll(":scope > .modifier-entry:not([hidden])");
+      const visibleRows = [...rows].slice(0, 4);
+      const observed = new Set(visibleRows);
       for (const row of binding.rows) if (!observed.has(row)) binding.resize.unobserve(row);
       for (const row of observed) if (!binding.rows.has(row)) binding.resize.observe(row);
       binding.rows = observed;
-      list.style.removeProperty("--sbs-modifier-row-height");
-      if (rows.length > 4) {
-        const rowHeight = Math.max(...rows.map(row => row.offsetHeight));
-        list.style.setProperty("--sbs-modifier-row-height", rowHeight + "px");
-      }
-      const first = rows[0]?.getBoundingClientRect();
-      const fourth = rows[3]?.getBoundingClientRect();
-      const scale = root.getBoundingClientRect().width / root.offsetWidth || 1;
-      const height = fourth ? Math.ceil((fourth.bottom - first.top) / scale) : 0;
-      const limit = rows.length > 4 ? height + "px" : "";
+      const limit = rows.length > 4
+        ? Math.ceil((visibleRows[3].getBoundingClientRect().bottom - visibleRows[0].getBoundingClientRect().top) / scale) + "px"
+        : "";
       if (list.style.maxHeight !== limit) {
         list.style.maxHeight = limit;
       }
@@ -141,30 +135,42 @@ export function installRollLayout() {
     const schedule = () => {
       if (!binding.frame) binding.frame = requestAnimationFrame(measure);
     };
-    binding.resize = new ResizeObserver(schedule);
-    binding.resize.observe(list);
+    binding.resize = new ResizeObserver(entries => {
+      for (const entry of entries) if (entry.target === root)
+        binding.height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+      schedule();
+    });
+    if (list) binding.resize.observe(list);
     binding.resize.observe(root);
-    for (const menu of root.querySelectorAll(".presets > .dropdown")) binding.resize.observe(menu);
-    for (const section of root.querySelectorAll(".sbs-roll-targets")) binding.resize.observe(section);
+    const menus = root.querySelectorAll(".presets > .dropdown");
+    for (const menu of menus) binding.resize.observe(menu);
     binding.mutation = new MutationObserver(schedule);
-    binding.mutation.observe(list, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["hidden"]});
+    if (list) binding.mutation.observe(list, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["hidden"]});
+    for (const menu of menus) binding.mutation.observe(menu, {attributes: true, attributeFilter: ["class"]});
     binding.layout = new MutationObserver(() => { containBody(); schedule(); });
     binding.layout.observe(content, {childList: true});
     binding.viewport = schedule;
     window.addEventListener("resize", schedule);
     bindings.set(app, binding);
-    measure();
     schedule();
   });
   let targetFrame = null;
   const refresh = () => {
     if (!dialogs.size || targetFrame !== null) return;
-    // Multi-target selection emits one hook per token. Rebuild badges once per
-    // frame, including a single overflow measurement after the batch.
+    // Multi-target selection emits one hook per token. Rebuild badges once per frame.
     targetFrame = requestAnimationFrame(() => {
       targetFrame = null;
       for (const app of dialogs) if (app.rendered) rollTargets(app.element);
     });
   };
-  for (const hook of [sbsI18n("swade-better-setting.UI.targetToken_0acd860981"), sbsI18n("swade-better-setting.UI.controlToken_93dbf3f69c"), sbsI18n("swade-better-setting.UI.updateToken_0a526b9437"), sbsI18n("swade-better-setting.UI.deleteToken_816f3e587e"), sbsI18n("swade-better-setting.UI.canvasTearDown_c4285d6f05")]) Hooks.on(hook, refresh);
+  Hooks.on("targetToken", user => { if (user === game.user) refresh(); });
+  for (const hook of ["controlToken", "deleteToken", "canvasTearDown"]) Hooks.on(hook, refresh);
+  const relevant = token => token && (token.controlled || game.user.targets?.has(token));
+  Hooks.on("updateToken", (token, changes) => {
+    if (!dialogs.size || !relevant(token.object)) return;
+    if (Object.keys(changes).some(key => /^(name|texture|hidden|actorId|actorLink)(\.|$)/.test(key))) refresh();
+  });
+  Hooks.on("refreshToken", (token, flags) => {
+    if (dialogs.size && flags.refreshVisibility && relevant(token)) refresh();
+  });
 }

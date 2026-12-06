@@ -24,9 +24,13 @@ With SWADE Better Subsystems enabled, use **Subsystems → Chase theme** to set 
 
 ## Advanced targeting
 
-Enable **Advanced targeting** in Better Setting settings. The **Advanced targeting crosshair** accordion offers live previews, a shared crosshair or separate icons for each alignment, outline toggles and colors, and an optional subtle hover pulse. Self-targeting uses Friendly appearance. These preferences are per user and targeting starts disabled. With no existing targets, weapon attacks and their defined actions, ranged powers and consumables, and HUD Test or Support pause for a target. Weapons also use targeting with an empty Range field. Left-click selects one token and continues. Hold Shift while selecting tokens, then release Shift to continue with the selection. Right-drag pans the canvas, and Escape cancels targeting.
+Advanced Targeting moved to SWADE Better Combat for Foundry v14. Enable **Advanced targeting** in Better Combat settings. Saved crosshair preferences carry over. The **Advanced targeting crosshair** accordion offers live previews, a shared crosshair or separate icons for each alignment, outline toggles and colors, and an optional subtle hover pulse. Self-targeting uses Friendly appearance. These preferences are per user and targeting starts disabled. With no existing targets, weapon attacks and their defined actions, ranged powers and consumables, and HUD Test or Support pause for a target. Weapons also use targeting with an empty Range field. Left-click selects one token and continues. Hold Shift while selecting tokens, then release Shift to continue with the selection. Right-drag pans the canvas, and Escape cancels targeting.
 
 The crosshair and selected tokens use the configured disposition colors. A range indicator appears while hovering over a token when the action has a parsed range, colored green, orange, or red for its increment. The HUD distance overlay pauses during Advanced targeting. Ranges accept numbers, short/medium/long notation, and deterministic attribute expressions such as **@spi** or **Smarts × 2**. Set **Range** in a consumable's sidebar or in an item's additional action to supply an action-specific range. A visible token for the acting actor must be on the current scene.
+
+## Illumination penalties
+
+Illumination Penalties moved to Better Combat. Its world settings carry over automatically.
 
 ## Better Party Sheet
 

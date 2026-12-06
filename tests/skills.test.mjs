@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {MODULE_ID, STANDARD_SKILLS, normalizeName, seedSkills, withCoreSkills} from "../scripts/skills.mjs";
+import {MODULE_ID, STANDARD_SKILLS, legacyParrySkill, normalizeName, seedSkills, skillData, withCoreSkills} from "../scripts/skills.mjs";
+
+test("legacy Fighting with a generic SWID can supply Parry and copies receive the correct SWID", () => {
+  const fighting = {name: "Fighting", type: "skill", system: {swid: "skill", die: {sides: 12}}};
+  const shooting = {name: "Shooting", type: "skill", system: {swid: "skill", die: {sides: 8}}};
+  const custom = {name: "Fighting", type: "skill", system: {swid: "dueling"}};
+  assert.equal(legacyParrySkill([shooting, custom, fighting], "fighting"), fighting);
+  assert.equal(legacyParrySkill([fighting], "brawling"), undefined);
+  assert.equal(legacyParrySkill([fighting, structuredClone(fighting)], "fighting"), undefined);
+  assert.deepEqual(skillData(fighting).system, {swid: "fighting", die: {sides: 12}});
+  assert.equal(skillData(custom).system.swid, "dueling");
+  assert.equal(fighting.system.swid, "skill");
+});
 
 test("standard catalog contains all 32 unique skills with the five standard core skills", () => {
   const skills = seedSkills();

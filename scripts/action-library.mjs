@@ -79,7 +79,7 @@ async function seedActionLibrary() {
     name: PACK_NAME, label: sbsI18n("swade-better-setting.UI.BetterSettingActions_5cab68eac9"), type: "Item", system: "swade",
     ownership: {PLAYER: "OBSERVER", TRUSTED: "OBSERVER", ASSISTANT: "OWNER", GAMEMASTER: "OWNER"}
   });
-  const names = new Set((await pack.getDocuments()).map(item => normalizeName(item.name)));
+  const names = new Set((await pack.getIndex()).map(item => normalizeName(item.name)));
   const missing = BASIC_ACTIONS.filter(entry => !names.has(normalizeName(entry.name)));
   if (missing.length) {
     if (pack.locked) throw new Error(sbsI18n("swade-better-setting.UI.UnlockBetterSettingActionstoinstall_fc7e7af676"));

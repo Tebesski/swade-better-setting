@@ -1,5 +1,4 @@
 import {t as sbsI18n} from "./i18n.mjs";
-import {registerIllumination, installIllumination} from "./illumination.mjs";
 import {MODULE_ID} from "./skills.mjs";
 import {initializeLibrary, processPendingSkill, processPendingSkills} from "./library.mjs";
 import {initializeActionLibrary, libraryActions} from "./action-library.mjs";
@@ -10,14 +9,16 @@ import {installBestiary, openBestiary} from "./bestiary.mjs";
 import {openNPCBuilder} from "./npc-builder.mjs";
 import {installNPCTools} from "./npc-tools.mjs";
 import {registerThemes} from "./themes.mjs";
-import {installDefeatedAppearance, installStatusCompatibility} from "./status-compatibility.mjs";
+import {installStatusCompatibility} from "./status-compatibility.mjs";
 import {installPartySheet, registerPartyShortcut} from "./party-sheet.mjs";
 import {registerPartyVaults} from "./party-vaults.mjs";
-import {installAdvancedTargeting, registerAdvancedTargeting, withAdvancedTargeting} from "./advanced-targeting.mjs";
 import {installRollLayout} from "./roll-layout.mjs";
 import {installImprovisedWeapons, openInventoryItemBuilder} from "./improvised-weapons.mjs";
+import {openItemBrowser} from "./item-browser.mjs";
+import {installActorItemBrowsers} from "./actor-item-browsers.mjs";
+import {installActorTokenDrops} from "./token-drops.mjs";
 import {installChatLayout} from "./chat-layout.mjs";
-import {installEncumbrance, registerEncumbranceSettings} from "./encumbrance.mjs";
+import {encumbranceFromEffect, installEncumbrance, registerEncumbranceSettings} from "./encumbrance.mjs";
 import {ROLE_PROFILES} from "./npc-data.mjs";
 import {registerNPCPresets} from "./npc-presets.mjs";
 import {addonAPI, applyLibraryModifier, getGlobalModifiers, hasModifierDrag, openModifierLibrary, readModifierDrag,
@@ -50,10 +51,8 @@ Hooks.once("init", () => {
   if (game.system.id === "swade") {
     registerPartyVaults();
     registerPartyShortcut();
-    registerAdvancedTargeting();
   }
   registerThemes();
-  registerIllumination();
   registerEncumbranceSettings();
   registerNPCPresets(ROLE_PROFILES);
   game.settings.register(MODULE_ID, "compactSceneControls", {
@@ -81,7 +80,6 @@ function applySceneControlsLayout(enabled) {
 }
 
 Hooks.once("setup", () => {
-  if (game.system.id === "swade") installDefeatedAppearance();
   applySceneControlsLayout(game.settings.get(MODULE_ID, "compactSceneControls"));
   // Chat history renders before ready, so its layout hooks must already exist.
   installChatLayout();
@@ -89,21 +87,24 @@ Hooks.once("setup", () => {
   installEncumbrance();
   installCoreSkills();
   installSheetHooks(openCompendium);
+  installActorItemBrowsers();
+  if (game.system.id === "swade") installActorTokenDrops();
   installBestiary();
   installNPCTools();
   game.modules.get(MODULE_ID).api = {openCompendium, openLibrary, openActorSkills, createSkill, openBestiary, openNPCBuilder,
     openModifierLibrary, saveModifierToLibrary, getGlobalModifiers, applyLibraryModifier, resolveCompendiumName, libraryActions,
-    hasModifierDrag, readModifierDrag, writeModifierDrag,
-    withAdvancedTargeting, openInventoryItemBuilder,
+    hasModifierDrag, readModifierDrag, writeModifierDrag, encumbranceFromEffect,
+    withAdvancedTargeting: (options, execute) => {
+      const targeting = game.modules.get("swade-better-combat")?.api?.withAdvancedTargeting;
+      return targeting ? targeting(options, execute) : execute();
+    }, openInventoryItemBuilder, openItemBrowser, handlesTokenDrops: game.system.id === "swade",
     openTraitPicker: (onSelect, {title = sbsI18n("swade-better-setting.UI.Chooseatrait_0650f3338f"), ...options} = {}) => new SkillPicker({mode: "traits", onSelect, ...options, window: {title}}).render({force: true})};
 });
 
 Hooks.once("ready", async () => {
   installStatusCompatibility().catch(error => console.error(`${MODULE_ID} | Shaken compatibility`, error));
   installRollLayout();
-  installIllumination();
   installImprovisedWeapons();
-  installAdvancedTargeting();
   installPartySheet();
   initializeActionLibrary().catch(error => {
     console.error(`${MODULE_ID} | Action compendium setup failed`, error);

@@ -178,6 +178,7 @@ export function installPartySheet() {
     };
 
     #refreshTimer;
+    #refreshParts = new Set();
     #stashQuery = "";
     #stashGroups = new Map();
     #cleanupGrid;
@@ -201,8 +202,11 @@ export function installPartySheet() {
       const members = context.members;
       const known = members.filter(member => !member.missing);
       const pace = known.map(member => member.pace).filter(Number.isFinite);
-      const inventory = prepareVaults(this.actor, this.selectedVault);
-      const stash = preparePartyStash(this.actor, known, inventory.visibleVaultActors, inventory.partyGrid);
+      let inventory, stash;
+      if (!options.parts || options.parts.includes("stash")) {
+        inventory = prepareVaults(this.actor, this.selectedVault);
+        stash = preparePartyStash(this.actor, known, inventory.visibleVaultActors, inventory.partyGrid);
+      }
       const supplies = Object.entries(this.actor.system.supplyLevels).filter(([key]) =>
         ["ammo", "fuel", "food", "supply"].includes(key)).map(([key, value]) => {
         const field = this.actor.system.schema.getField("supplyLevels." + key);
@@ -306,28 +310,48 @@ export function installPartySheet() {
       for (const control of this.element.querySelectorAll("[data-party-vault-control]")) control.disabled = false;
     }
 
-    _onClose(options) {
+    async _onClose(options) {
       openParties.delete(this);
       clearTimeout(this.#refreshTimer);
+      this.#refreshTimer = undefined;
+      this.#refreshParts.clear();
       this.#cleanupGrid?.();
-      super._onClose(options);
+      this.#cleanupGrid = undefined;
+      await super._onClose(options);
       if (this.actor.apps[this.id] === this) delete this.actor.apps[this.id];
     }
 
     refreshMember(uuid) {
-      if (isVaultFor(this.actor, uuid)) return this.refreshInventory();
-      if (!this.actor.system.members.has(uuid)) return;
-      clearTimeout(this.#refreshTimer);
+      if (this.actor.system.members.has(uuid)) this.#queueRefresh("overview", "exploration", "stash");
+      else if (isVaultFor(this.actor, uuid)) this.refreshInventory();
+    }
+
+    #queueRefresh(...parts) {
+      for (const part of parts) this.#refreshParts.add(part);
+      if (this.#refreshTimer !== undefined) return;
       this.#refreshTimer = setTimeout(() => {
-        if (!this.rendered) return;
-        const editing = this.element.querySelector("[data-party-activity]:focus, input[type=search]:focus");
-        if (editing) editing.addEventListener("blur", () => this.refreshMember(uuid), {once: true});
-        else void this.render({parts: ["overview", "exploration", "stash"]}).catch(error => console.error(MODULE_ID, error));
+        this.#refreshTimer = undefined;
+        this.#flushRefresh();
       }, 50);
     }
 
+    #flushRefresh = () => {
+      if (!this.element?.isConnected || !this.#refreshParts.size) return;
+      const editing = this.element.querySelector("[data-party-activity]:focus, input[type=search]:focus");
+      if (editing) {
+        const part = editing.matches("[data-party-activity]") ? "exploration" : "stash";
+        if (this.#refreshParts.has(part)) {
+          editing.addEventListener("blur", this.#flushRefresh, {once: true});
+          return;
+        }
+      }
+      const parts = [...this.#refreshParts];
+      this.#refreshParts.clear();
+      void this.render({parts}).catch(error => console.error(MODULE_ID, error));
+    };
+
     refreshInventory() {
-      if (this.rendered) void this.render({parts: ["stash"]}).catch(error => console.error(MODULE_ID, error));
+    if (this.element?.isConnected) this.#queueRefresh("stash");
     }
 
     async _onDropActor(_event, data) {
@@ -434,8 +458,8 @@ export function installPartySheet() {
     for (const app of openParties) app.refreshInventory();
   });
   const refresh = actor => { if (actor) for (const app of openParties) app.refreshMember(actor.uuid); };
-  for (const hook of [sbsI18n("swade-better-setting.UI.updateActor_688e2852e2"), sbsI18n("swade-better-setting.UI.deleteActor_703cc9c936")]) Hooks.on(hook, refresh);
-  for (const hook of [sbsI18n("swade-better-setting.UI.createItem_2be87307d5"), sbsI18n("swade-better-setting.UI.updateItem_fc765ef48a"), sbsI18n("swade-better-setting.UI.deleteItem_0259ed622a"), sbsI18n("swade-better-setting.UI.createActiveEffect_4607bdbb60"), sbsI18n("swade-better-setting.UI.updateActiveEffect_5ddfac034c"), sbsI18n("swade-better-setting.UI.deleteActiveEffect_1194b28b56")]) {
+  for (const hook of ["updateActor", "deleteActor"]) Hooks.on(hook, refresh);
+  for (const hook of ["createItem", "updateItem", "deleteItem", "createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
     Hooks.on(hook, doc => refresh(doc.actor));
   }
   if (ui.actors?.rendered) void ui.actors.render();

@@ -1,0 +1,14 @@
+.sbs-item-browser .sbs-bestiary-facet[hidden],
+.swade.sheet .sbs-sheet-filtered { display: none !important; }
+.sbs-item-browser .sbs-bestiary-facet > label,
+.sbs-item-browser-bounds label { display: grid; gap: 4px; min-width: 0; }
+.sbs-item-browser-bounds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.sbs-item-browser .sbs-bestiary-npc > span { display: grid; text-align: start; min-width: 0; }
+.sbs-item-browser .sbs-bestiary-npc :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sbs-item-browser .sbs-bestiary-npc small { color: var(--color-text-secondary); font-size: .8em; }
+.sbs-item-browser .sbs-condition-label { display: flex; align-items: center; gap: 4px; }
+.sbs-item-browser .sbs-bestiary-list [data-action="select"] { flex: none; margin-inline: 4px; }
+.sbs-item-browser .sbs-bestiary-status > button { width: 30px; }
+.sbs-sheet-item-search { margin-block-end: 6px; }
+.sbs-sheet-item-search input[type="search"] { width: 100%; min-width: 0; }
+.sbs-bestiary.sbs-item-browser.sbs-bestiary-dragging { pointer-events: auto; }

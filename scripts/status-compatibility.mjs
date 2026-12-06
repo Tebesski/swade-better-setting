@@ -1,20 +1,5 @@
 import {wrapMethod} from "./integrations.mjs";
 
-export function installDefeatedAppearance() {
-  const incapacitated = CONFIG.statusEffects.find(effect => effect.id === "incapacitated");
-  const defeatedId = CONFIG.specialStatusEffects.DEFEATED;
-  const defeated = CONFIG.statusEffects.find(effect => effect.id === defeatedId);
-  if (defeated && incapacitated) defeated.img = incapacitated.img;
-  wrapMethod(CONFIG.ActiveEffect.documentClass.prototype, "prepareDerivedData", function (original, ...args) {
-    const result = original(...args);
-    if (this.statuses.has("incapacitated") || this.statuses.has(defeatedId)) {
-      this.showIcon = CONST.ACTIVE_EFFECT_SHOW_ICON.NEVER;
-      if (this.statuses.has(defeatedId) && incapacitated) this.img = incapacitated.img;
-    }
-    return result;
-  });
-}
-
 const pending = new WeakMap();
 async function setShaken(actor, active) {
   const document = actor.token ?? actor;

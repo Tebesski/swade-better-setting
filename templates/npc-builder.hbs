@@ -173,5 +173,55 @@
         </li>
       {{/each}}
     </ul>
+    {{#if featureImpact}}<output class="sbs-npc-feature-impact" aria-live="polite">{{featureImpact}}</output>{{/if}}
+  </details>
+
+  <details data-section="balance">
+    <summary>{{localize "swade-better-setting.CR.BalanceReview"}}</summary>
+    <div class="sbs-npc-fields sbs-npc-balance-settings">
+      <label>{{localize "swade-better-setting.CR.ComparisonRank"}}
+        <select data-comparison-rank>
+          {{selectOptions ranks selected=comparisonRank blank=(localize "swade-better-setting.CR.MatchRank")}}
+        </select>
+      </label>
+      <label>{{localize "swade-better-setting.CR.SupportContribution"}}
+        <input type="number" data-combat-contribution min="0" max="{{maxContribution}}" step="1" value="{{draft.combatContribution}}" aria-describedby="{{partId}}-contribution">
+      </label>
+    </div>
+    <p class="hint" id="{{partId}}-contribution">{{localize "swade-better-setting.CR.ContributionHint"}}</p>
+    {{#if hasManualRating}}<p class="hint">{{localize "swade-better-setting.CR.ContributionOverridden"}}</p>{{/if}}
+    {{#with balance}}
+      <p class="sbs-npc-reference">{{localize "swade-better-setting.CR.ComparisonDefenses" rank=rank parry=parry toughness=toughness armor=armor}}</p>
+      <table class="sbs-npc-odds">
+        <thead>
+          <tr>
+            <th scope="col">{{localize "swade-better-setting.CR.Attack"}}</th>
+            <th scope="col">{{localize "swade-better-setting.CR.Hit"}}</th>
+            <th scope="col">{{localize "swade-better-setting.CR.Raise"}}</th>
+            <th scope="col">{{localize "swade-better-setting.CR.Wound"}}</th>
+            <th scope="col">{{localize "swade-better-setting.CR.PenalizedWound"}}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="rowgroup" colspan="5">{{localize "swade-better-setting.CR.NPCAttacks"}}</th></tr>
+          {{#each outgoing}}
+            <tr><th scope="row">{{name}}</th><td>{{hit}}</td><td>{{raise}}</td><td>{{wound}}</td><td>{{penalized}}</td></tr>
+          {{else}}
+            <tr><td colspan="5">{{localize "swade-better-setting.CR.NoModeledAttack"}}</td></tr>
+          {{/each}}
+        </tbody>
+        <tbody>
+          <tr><th scope="rowgroup" colspan="5">{{localize "swade-better-setting.CR.IncomingAttacks"}}</th></tr>
+          {{#each incoming}}
+            <tr><th scope="row">{{name}}</th><td>{{hit}}</td><td>{{raise}}</td><td>{{wound}}</td><td>{{penalized}}</td></tr>
+          {{/each}}
+        </tbody>
+      </table>
+      <p class="hint">{{localize "swade-better-setting.CR.OddsHint"}}</p>
+      {{#if warnings}}
+        <ul class="sbs-npc-balance-warnings">{{#each warnings}}<li>{{this}}</li>{{/each}}</ul>
+      {{/if}}
+      <p class="hint">{{localize "swade-better-setting.CR.BossGuidance"}}</p>
+    {{/with}}
   </details>
 </section>

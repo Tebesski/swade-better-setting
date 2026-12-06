@@ -1,4 +1,5 @@
 import {normalizeName} from "./skills.mjs";
+import {visibleBrowserEffect} from "./compendium-sources.mjs";
 
 const EFFECTS_ID = "swade-better-effects";
 
@@ -64,6 +65,7 @@ export function npcFacets(actor, effectsAPI) {
   addFlags(actor, "Actor");
   if (actor.prototypeToken) addFlags(actor.prototypeToken, "Token");
   for (const item of actor.items ?? []) {
+    if (item.type === `${EFFECTS_ID}.effect` && !visibleBrowserEffect(item)) continue;
     if (["skill", "edge", "hindrance", "ability", "action"].includes(item.type)) add(item.type, item.name, item.img);
     if (item.type === `${EFFECTS_ID}.effect`) add("effect", item.name, item.img);
     for (const action of Object.values(item._source?.system?.actions?.additional ?? item.system?.actions?.additional ?? {})) {
@@ -73,6 +75,7 @@ export function npcFacets(actor, effectsAPI) {
   }
   for (const [key, stat] of Object.entries(actor.system?.additionalStats ?? {})) add("stat", stat?.label || key);
   for (const effect of npcEffects(actor)) {
+    if (!visibleBrowserEffect(effect)) continue;
     add("effect", effect.name, effect.img);
     addFlags(effect, "ActiveEffect");
     for (const change of effectChanges(effect)) {

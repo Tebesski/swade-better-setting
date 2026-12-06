@@ -1,5 +1,11 @@
 <aside class="sbs-npc-traits" aria-labelledby="{{partId}}-heading">
   <h2 id="{{partId}}-heading">{{localize "swade-better-setting.UI.Attributesandskills_ca8f493e99"}}</h2>
+  {{#unless draft.wildcard}}
+    <label class="sbs-npc-training">
+      <span>{{localize "swade-better-setting.CR.ExtraTraining"}}</span>
+      <select data-path="training">{{selectOptions trainingOptions selected=draft.training}}</select>
+    </label>
+  {{/unless}}
   <div class="sbs-npc-with-picker sbs-npc-primary">
     <label for="{{partId}}-focus">{{localize "swade-better-setting.UI.Primaryskill_09b0109988"}} <i class="fa-solid fa-circle-info sbs-npc-info" tabindex="0"
       aria-label="{{localize "swade-better-setting.UI.Thearchetypesmainskillgrows_3fadf9b529"}}"

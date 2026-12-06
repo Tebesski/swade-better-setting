@@ -15,7 +15,10 @@ export function requestEncounterForecast(combat, sides, woundCap) {
   let cancel;
   const promise = new Promise(resolve => {
     let worker, timeout;
+    let settled = false;
     function finish(result) {
+      if (settled) return;
+      settled = true;
       clearTimeout(timeout);
       worker?.terminate();
       resolve(result);
@@ -30,6 +33,11 @@ export function requestEncounterForecast(combat, sides, woundCap) {
       worker.postMessage({sides, woundCap});
     } catch { cancel(); }
   });
-  jobs.set(combat, {signature, promise, cancel});
+  const job = {signature, promise, cancel};
+  jobs.set(combat, job);
+  // A transient failure must not make this roster permanently unforecastable.
+  void promise.then(result => {
+    if (!result && jobs.get(combat) === job) jobs.delete(combat);
+  });
   return promise;
 }

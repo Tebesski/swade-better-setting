@@ -19,11 +19,10 @@ const GROUPS = [
 const SUGGEST = new Set(["flag", "skill", "edge", "hindrance"]);
 const WILDCARDS = [{key: "wildcard", get name() { return sbsI18n("swade-better-setting.UI.WildCards_ef67c449b8"); }}, {key: "extra", get name() { return sbsI18n("swade-better-setting.UI.Extras_3038523738"); }}];
 const WOUNDS = {0: "0", 1: "1", 2: "2", 3: "3+"};
-const RANK_CHOICES = [...RANKS, sbsI18n("swade-better-setting.UI.Unrated_c29bb93b18")].map(rank => ({key: rank, name: rank}));
+const rankChoices = () => [...RANKS, sbsI18n("swade-better-setting.UI.Unrated_c29bb93b18")].map(rank => ({key: rank, name: rank}));
 const SORT_OPTIONS = {get name() { return sbsI18n("swade-better-setting.UI.Name_dcd1d5223f"); }, cr: "CR", get rank() { return sbsI18n("swade-better-setting.UI.Rank_a4130d7d2c"); }};
 const byName = (a, b) => a.name.localeCompare(b.name, game.i18n.lang);
 const worldNPCs = () => game.actors.filter(actor => actor.type === "npc" && actor.visible);
-const rankOrder = rank => RANKS.indexOf(rank) + 1 || RANKS.length + 1;
 
 function ratingLabel(rating) {
   if (!rating) return {value: "CR …", title: sbsI18n("swade-better-setting.UI.CalculatingCreatureRating_b95dd92122")};
@@ -299,7 +298,7 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     });
     const checked = (choices, type) => choices.map(choice => ({...choice, checked: this.filters.get(type)?.has(choice.key)}));
     const sources = checked(this.sources.map(({key, name}) => ({key, name})), "source");
-    const ranks = checked(RANK_CHOICES, "rank");
+    const ranks = checked(rankChoices(), "rank");
     const wildcards = WILDCARDS.map(choice => ({...choice, checked: this.wildcard === choice.key,
       disabled: this.loading || !!this.wildcard && this.wildcard !== choice.key}));
     const matches = [];
@@ -338,7 +337,8 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
         }
         matches.push(row);
       }
-      matches.sort((a, b) => this.compareRows(a, b));
+      const collator = new Intl.Collator(game.i18n.lang);
+      matches.sort((a, b) => this.compareRows(a, b, collator));
     }
     const pages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
     this.page = Math.max(0, Math.min(this.page, pages - 1));
@@ -360,7 +360,7 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
       failed: [...this.failed].join(", ")};
   }
 
-  compareRows(a, b) {
+  compareRows(a, b, collator) {
     const direction = this.ascending ? 1 : -1;
     if (this.sort === "cr") {
       const aCR = this.catalog.rating(a)?.rawCR, bCR = this.catalog.rating(b)?.rawCR;
@@ -368,10 +368,12 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
       if (aCR != null && aCR !== bCR) return direction * (aCR - bCR);
     }
     if (this.sort === "rank" && a.rank !== b.rank) {
-      if (a.rank === "Unrated" || b.rank === "Unrated") return a.rank === "Unrated" ? 1 : -1;
-      return direction * (rankOrder(a.rank) - rankOrder(b.rank));
+      const aRank = RANKS.indexOf(a.rank), bRank = RANKS.indexOf(b.rank);
+      if ((aRank < 0) !== (bRank < 0)) return aRank < 0 ? 1 : -1;
+      if (aRank !== bRank) return direction * (aRank - bRank);
     }
-    return (this.sort === "name" ? direction : 1) * byName(a, b) || byName(a.source, b.source);
+    return (this.sort === "name" ? direction : 1) * collator.compare(a.name, b.name)
+      || collator.compare(a.source.name, b.source.name);
   }
 
   async showMatches({page = 0, parts} = {}) {
@@ -379,6 +381,20 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     this.page = page;
     await this.render({parts});
     this.element?.querySelector(".sbs-bestiary-list")?.scrollTo(0, 0);
+  }
+
+  worldActorChanged(actor) {
+    this.catalog.forget(actor.uuid);
+    if (this.loading || !this.selectedSources().some(source => source.key === WORLD)) return;
+    this.resultJob = null;
+    this.suggestions = null;
+    if (this.worldRefreshTimer !== undefined) return;
+    this.worldRefreshTimer = setTimeout(() => {
+      this.worldRefreshTimer = undefined;
+      if (this.loading || !this.element?.isConnected) return;
+      if (this.parts.filters?.querySelector("[data-facet-input]:focus")) this.loadSuggestions();
+      void this.render({parts: ["results"]}).catch(report);
+    }, 80);
   }
 
   _preSyncPartState(partId, element, prior, state) {
@@ -530,6 +546,8 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
   async _onClose(options) {
     clearTimeout(this.searchTimer);
     clearTimeout(this.woundTimer);
+    clearTimeout(this.worldRefreshTimer);
+    this.worldRefreshTimer = undefined;
     this.suggestions = null;
     this.resultJob = null;
     await this.picker?.close();
@@ -575,6 +593,15 @@ function bestiaryDropTarget(target) {
 }
 
 export function installBestiary() {
+  const changed = actor => {
+    if (browser?.element?.isConnected && actor?.type === "npc" && !actor.pack && !actor.isToken) {
+      browser.worldActorChanged(actor);
+    }
+  };
+  for (const hook of ["createActor", "updateActor", "deleteActor"]) Hooks.on(hook, changed);
+  for (const hook of ["createItem", "updateItem", "deleteItem", "createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
+    Hooks.on(hook, document => changed(document.actor));
+  }
   wrapMethod(foundry.applications.ux.TextEditor.implementation, "getDragEventData", function (original, event) {
     const uuid = event.dataTransfer?.getData(BESTIARY_DRAG);
     if (!uuid) return original(event);

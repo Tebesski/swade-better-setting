@@ -1,5 +1,5 @@
 import {t as sbsI18n} from "./i18n.mjs";
-import {ATTRIBUTES, MIN_CR, RANKS, advancementStrength, bounded, creatureRating, parseDamage, roundCR} from "./npc-math.mjs";
+import {ATTRIBUTES, MIN_CR, RANKS, advancementStrength, bounded, combatContribution, creatureRating, parseDamage, ratingAtStrength, roundCR} from "./npc-math.mjs";
 import {MODULE_ID, normalizeName, slug} from "./skills.mjs";
 import {BETTER_POWERS, compileCasting} from "./npc-casting.mjs";
 import {tokenFootprint} from "./npc-size.mjs";
@@ -46,7 +46,7 @@ export function npcRank(actor) {
   return sbsI18n("swade-better-setting.UI.Unrated_c29bb93b18");
 }
 
-export function makePreset(role, rank, focus, modeOverride, wildcard = false, profile = ROLE_PROFILES[role]) {
+export function makePreset(role, rank, focus, modeOverride, wildcard = false, profile = ROLE_PROFILES[role], training = "") {
   const step = Math.max(0, rankIndex(rank));
   const focusSkill = focus || profile.focus;
   const support = Object.entries(profile.skills).sort((a, b) => b[1] - a[1]);
@@ -64,6 +64,19 @@ export function makePreset(role, rank, focus, modeOverride, wildcard = false, pr
     const growth = i === strongAttribute ? step : tier > 0 ? Math.floor((step + 1) / 2) : 0;
     return [key, increment(tier + 1 + progress(profile.attributeGrowth?.[key], growth) + Number(wildcard && i === strongAttribute), 4)];
   }));
+  const trainingTier = wildcard ? 0 : {basic: 1, experienced: 2, elite: 3}[training];
+  if (trainingTier) {
+    const priorities = ATTRIBUTES.filter((_, index) => profile.attributes[index] > 0)
+      .sort((a, b) => profile.attributes[ATTRIBUTES.indexOf(b)] - profile.attributes[ATTRIBUTES.indexOf(a)]);
+    for (const [index, key] of ATTRIBUTES.entries()) {
+      const priority = priorities.indexOf(key);
+      attributes[key] = increment(priority === 0 || priority === 1 ? trainingTier
+        : priority > 1 && trainingTier === 3 ? 2 : profile.attributes[index] < 0 ? 0 : 1);
+    }
+    for (const [name, tier] of Object.entries(profile.skills)) skills[name] = increment(tier > 0 ? Math.max(1, trainingTier - 1) : 0);
+    if (focusSkill !== profile.focus) skills[profile.focus] = increment(Math.max(1, trainingTier - 1));
+    skills[focusSkill] = increment(trainingTier);
+  }
   const mode = modeOverride ?? profile.mode;
   const custom = !modeOverride || modeOverride === profile.mode ? profile.attack ?? {} : {};
   const damage = mode === "none" ? "" : custom.damage || damageBenchmarks(rank, mode)[profile.damageTier ?? 1]?.formula || "";
@@ -123,11 +136,14 @@ export function findAttackTrait(actor, name, aliases = true) {
   const attr = traitAttribute(name, aliases);
   if (attr) return actor.system.attributes[attr];
   const key = normalizeName(name);
-  return actor.itemTypes.skill.find(item => normalizeName(item.name) === key || item.system.swid === slug(name))?.system;
+  const swid = slug(name);
+  return actor.itemTypes.skill.find(item => normalizeName(item.name) === key || item.system.swid === swid)?.system;
 }
 
 const activeValues = mods => (mods ?? []).filter(mod => !mod.ignore).map(mod => mod.value);
 const sumFlat = mods => mods.reduce((sum, value) => sum + (Number.isFinite(Number(value)) ? Number(value) : 0), 0);
+const outsideBenchmark = new Set(["counterattack", "improved-counterattack", "first-strike", "improved-first-strike",
+  "sweep", "improved-sweep", "two-fisted", "two-gun-kid", "rapid-fire", "improved-rapid-fire", "elan"]);
 
 export function actorTrait(actor, source) {
   const die = diceOf(source, actor.isWildcard);
@@ -138,11 +154,6 @@ export function actorTrait(actor, source) {
   die.modifier += sumFlat([...activeValues(mods.trait), ...activeValues(mods[attribute]), ...activeValues(source?.effects)]);
   if (attribute === "agility" && actor.system.encumbered) die.modifier -= 2;
   return die;
-}
-
-function damageFor(actor, text, includeModifiers = false) {
-  const data = {...actor.getRollData(includeModifiers), wounds: 0, fatigue: 0};
-  return parseDamage(Roll.replaceFormulaData(String(text ?? ""), data));
 }
 
 export function usesMelee(item) {
@@ -158,7 +169,21 @@ export function actorCombatProfile(actor) {
   const warnings = [];
   if (actor.hasHeavyArmor) warnings.push(sbsI18n("swade-better-setting.CR.HeavyArmor"));
   const attacks = [];
-  const addDamageMods = (result, mods, label, resolve = bonus => damageFor(actor, bonus)) => {
+  const traits = new Map();
+  let baseRollData, modifiedRollData;
+  const damageFor = (text, includeModifiers) => {
+    const formula = String(text ?? "");
+    if (!formula.includes("@")) return parseDamage(formula);
+    const data = includeModifiers
+      ? modifiedRollData ??= {...actor.getRollData(true), wounds: 0, fatigue: 0}
+      : baseRollData ??= {...actor.getRollData(false), wounds: 0, fatigue: 0};
+    return parseDamage(Roll.replaceFormulaData(formula, data));
+  };
+  const resolveTrait = name => {
+    if (!traits.has(name)) traits.set(name, findAttackTrait(actor, name, false));
+    return traits.get(name);
+  };
+  const addDamageMods = (result, mods, label, resolve = damageFor) => {
     for (const bonus of mods.filter(Boolean)) {
       if (/@(?:wounds|fatigue)\b/i.test(bonus)) warnings.push(`${label} samples Wounds and Fatigue references at zero.`);
       const adjustment = resolve(bonus);
@@ -175,13 +200,13 @@ export function actorCombatProfile(actor) {
   const damageModifier = addDamageMods({dice: [], flat: 0}, activeValues(global.targetDamage), sbsI18n("swade-better-setting.UI.Incomingdamage_2ba01b79a5"), parseDamage);
   const addAttack = ({name, mode, traitName, damage, ap, traitMods = [], damageMods = [], raiseDice, options, resource}) => {
     if (!damage) return;
-    const source = findAttackTrait(actor, traitName, false);
+    const source = resolveTrait(traitName);
     if (!source) warnings.push(`${name} uses an unskilled roll because its attack trait is missing or unknown.`);
     const trait = actorTrait(actor, source);
     trait.modifier += sumFlat(traitMods);
     if (traitMods.some(value => !Number.isFinite(Number(value)))) warnings.push(`${name} has a formula trait modifier.`);
     if (/@(?:wounds|fatigue)\b/i.test(damage)) warnings.push(`${name} samples Wounds and Fatigue references at zero.`);
-    const parsed = damageFor(actor, damage, true);
+    const parsed = damageFor(damage, true);
     if (!parsed) warnings.push(`${name} uses a damage formula outside the rating model.`);
     else attacks.push({name, mode, trait, damage: addDamageMods(parsed, damageMods, name), ap: Number(ap) || 0,
       scale, raiseDice, ...options, resource, tinyMelee: sys.stats.size === -4 && mode === "melee"});
@@ -189,6 +214,10 @@ export function actorCombatProfile(actor) {
   const items = [...actor.itemTypes.weapon.filter(item => item.isReadied), ...actor.itemTypes.power];
   const effectsAPI = game.modules.get(EFFECTS)?.api;
   const powersAPI = game.modules.get(BETTER_POWERS)?.api;
+  const edges = actor.itemTypes.edge ?? [];
+  const frenzy = edges.some(edge => ["frenzy", "improved-frenzy"].includes(edge.system.swid));
+  const tacticalEdges = edges.filter(edge => outsideBenchmark.has(edge.system.swid)).map(edge => edge.name);
+  if (tacticalEdges.length) warnings.push(sbsI18n("swade-better-setting.CR.TacticalEdges", {names: tacticalEdges.join(", ")}));
   const actorRules = effectsAPI?.collectRules?.(actor)?.length ?? 0;
   if (actorRules) warnings.push(sbsI18n("swade-better-setting.UI.BetterEffectsrollrulesareoutside_e6f8be7273"));
   const special = [...actor.itemTypes.ability ?? [], ...actor.itemTypes.action ?? []];
@@ -200,9 +229,10 @@ export function actorCombatProfile(actor) {
       continue;
     }
     const trait = system.actions?.trait ?? "";
-    const melee = item.type === "weapon" && usesMelee(item);
+    const melee = item.type === "weapon" && (system.rangeType === 0 || (system.rangeType === 2 && resolveTrait(trait)?.swid === "fighting"));
     const mode = item.type === "power" ? "power" : melee ? "melee" : "ranged";
-    const shots = mode === "ranged" ? bounded(Math.trunc(Number(system.rof)) || 1, 1, 6) : 1;
+    const rangedShots = mode === "ranged" ? bounded(Math.trunc(Number(system.rof)) || 1, 1, 6) : 1;
+    const fightingPool = frenzy && melee && resolveTrait(trait)?.swid === "fighting";
     if (Object.values(system.templates ?? {}).includes(true)) warnings.push(`${item.name} is rated against one target.`);
     const modifiers = item.type === "power" ? powersAPI?.getModifiers?.(item) ?? item.flags?.[BETTER_POWERS]?.powerModifiers : [];
     if (modifiers?.length || item.flags?.[BETTER_POWERS]?.powerRaises?.length || item.flags?.["swade-better-templates"]?.automation?.enabled) {
@@ -230,11 +260,12 @@ export function actorCombatProfile(actor) {
     const ap = (Number(system.ap) || 0) + sumFlat(activeValues(global.ap));
     addAttack({name: item.name, mode, traitName: trait, damage: system.damage, ap, traitMods: mods,
       damageMods: [system.actions?.dmgMod, ...activeValues(global.damage)], raiseDice,
-      options: {shots, recoil: shots > 1, heavyWeapon: !!system.isHeavyWeapon}, resource});
+      options: {shots: fightingPool ? 2 : rangedShots, recoil: rangedShots > 1, heavyWeapon: !!system.isHeavyWeapon}, resource});
   }
   if (!attacks.length && (actor.type === "character" || actor.itemTypes.skill.some(item => item.system.swid === "fighting"))) {
     addAttack({name: sbsI18n("swade-better-setting.UI.Unarmed_de8d2be353"), mode: "melee", traitName: sbsI18n("swade-better-setting.UI.Fighting_21e2e5c54b"), damage: "@str", ap: sumFlat(activeValues(global.ap)),
-      traitMods: [...activeValues(global.attack), ...activeValues(global.attackMelee)], damageMods: activeValues(global.damage)});
+      traitMods: [...activeValues(global.attack), ...activeValues(global.attackMelee)], damageMods: activeValues(global.damage),
+      options: {shots: frenzy ? 2 : 1}});
   }
   const profile = {
     parry: sys.stats.parry.value, toughness: sys.stats.toughness.value,
@@ -262,8 +293,17 @@ export function estimateActor(actor) {
   return result;
 }
 
+export function withCombatContribution(estimate, value) {
+  const contribution = combatContribution(value);
+  if (!contribution) return estimate;
+  return {...estimate, ...ratingAtStrength(estimate.strength + contribution / 100, estimate.woundCap),
+    contribution, rated: true, coverage: sbsI18n("swade-better-setting.CR.ManualContribution"),
+    warnings: [...estimate.warnings, sbsI18n("swade-better-setting.CR.ContributionWarning", {value: contribution})]};
+}
+
 export function actorRating(actor) {
-  const manual = actor.flags?.[MODULE_ID]?.npc?.cr;
+  const npc = actor.flags?.[MODULE_ID]?.npc;
+  const manual = npc?.cr;
   const advances = actor.type === "character" ? actor.system?.advances?.value : undefined;
   const overridden = Number.isFinite(manual) && manual >= MIN_CR;
   const rating = overridden ? manual : advances;
@@ -273,7 +313,7 @@ export function actorRating(actor) {
       coverage: overridden ? sbsI18n("swade-better-setting.UI.Manual_b0b9fe24ff") : sbsI18n("swade-better-setting.UI.Advances_34a1a778f4"), warnings: [], rated: true, manual: overridden};
   }
   if (!["character", "npc"].includes(actor.type)) return {cr: null, rawCR: null, strength: 0, coverage: sbsI18n("swade-better-setting.UI.Unrated_c29bb93b18"), warnings: [], rated: false};
-  return estimateActor(actor);
+  return withCombatContribution(estimateActor(actor), npc?.combatContribution);
 }
 
 export function actorCR(actor, {raw = false} = {}) {
@@ -290,6 +330,8 @@ export function npcSource(draft, items, token, idFactory, api) {
   const wounds = baseWounds + (draft.ancestrySizeWounds === false ? 0 : sizeWounds(size));
   const bennies = wildcard ? draft.bennies : 0;
   const npc = {rank, role, coreSkills: draft.core, cr: draft.cr};
+  const contribution = combatContribution(draft.combatContribution);
+  if (contribution) npc.combatContribution = contribution;
   if (draft.archetypeTag) npc.archetypeTag = draft.archetypeTag;
   if (Object.keys(draft.defenses ?? {}).length) npc.defenses = draft.defenses;
   const flags = {[MODULE_ID]: {npc}, [EFFECTS]: {tags: managedTags(draft.archetypeTags, rank, wildcard, draft.archetypeTag ?? role, draft.tags, api)},

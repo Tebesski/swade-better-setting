@@ -6,6 +6,12 @@ const rootObservers = new WeakMap();
 const wiredRoots = new WeakSet();
 const descriptions = new WeakMap();
 
+function resolveItem(uuid) {
+  if (!uuid) return;
+  try { return foundry.utils.fromUuidSync(uuid); }
+  catch { return undefined; } // Embedded compendium UUIDs can require an async lookup.
+}
+
 function after(anchor, node) {
   if (node && anchor.nextElementSibling !== node) anchor.after(node);
   return node ?? anchor;
@@ -63,7 +69,7 @@ function layout(message, root) {
     ?? message.flags?.["swade-better-powers"]?.powerCast?.itemUuid
     ?? message.flags?.["swade-better-effects"]?.context?.itemUuid
     ?? content.querySelector("[data-item-uuid]")?.dataset.itemUuid;
-  const item = (itemUuid ? foundry.utils.fromUuidSync(itemUuid) : null) ?? actor?.items.get(message.flags?.["swade-tools"]?.itemroll);
+  const item = resolveItem(itemUuid) ?? actor?.items.get(message.flags?.["swade-tools"]?.itemroll);
   const context = message.flags?.["swade-better-effects"]?.context ?? {};
   const weaponDamage = item?.type === "weapon" && (context.rollType === "damage"
     || message.flags?.["swade-tools"]?.rolltype === "damage");
@@ -117,14 +123,25 @@ function layout(message, root) {
         title.textContent = label + " "; field.append(title, String(value)); meta.append(field);
       }
     }
+    let titleGroup = itemHeader.querySelector(":scope > .sbs-chat-title-group");
+    if (!titleGroup && item.type !== "power" && meta.childElementCount) {
+      const title = itemHeader.querySelector(":scope > :is(.item-name, h3, strong)");
+      if (title) {
+        titleGroup = root.ownerDocument.createElement("div");
+        titleGroup.className = "sbs-chat-title-group";
+        title.before(titleGroup);
+        titleGroup.append(title);
+      }
+    }
+    if (titleGroup && meta.parentElement !== titleGroup) titleGroup.append(meta);
     let anchor = after(itemHeader, flags);
-    anchor = after(anchor, meta);
+    if (!titleGroup && meta.childElementCount) anchor = after(anchor, meta);
     if (item.system.description?.trim() || item.type === "power") {
       const description = powerDescription(root, content, item);
       after(anchor, description.accordion);
       card.querySelectorAll(":scope > .card-content").forEach(node => { node.hidden = true; });
     }
-    if (item.type === "power" && !content.querySelector(".template-controls")) {
+    if (item.type === "power" && !content.querySelector(".template-controls, .sbt-cast-template-controls")) {
       const templates = game.modules.get("swade-better-templates")?.api;
       const cast = game.modules.get("swade-better-powers")?.api?.getCastContext?.(message);
       const controls = templates?.castTemplateControls?.(item, message, cast, card);
@@ -144,7 +161,7 @@ function layout(message, root) {
     }
     if (roll.lastElementChild !== main) roll.append(main);
   }
-  const castingOptions = content.querySelector(".sbp-cast-options-button");
+  const castingOptions = content.querySelector(".sbp-cast-options-button") ?? content.querySelector("[data-sbt-cast-options]");
   const modifierAccordion = content.querySelector(".sbs-roll-modifier-accordion, details.modifiers");
   const attackOutcome = content.querySelector(".sbs-attack-outcomes");
   if (attackOutcome && modifierAccordion && modifierAccordion.previousElementSibling !== attackOutcome) {
@@ -153,12 +170,16 @@ function layout(message, root) {
   const modifierAnchor = modifierAccordion && (attackOutcome ?? modifierAccordion);
   if (castingOptions && modifierAnchor && modifierAnchor.previousElementSibling !== castingOptions) {
     modifierAnchor.before(castingOptions);
+  } else if (castingOptions && !modifierAnchor) {
+    const templates = castingOptions.closest(".sbt-cast-template-controls");
+    if (roll && roll.lastElementChild !== castingOptions) roll.append(castingOptions);
+    else if (!roll && templates) templates.before(castingOptions);
   }
   const targetFlags = content.querySelector(".sbe-chat-target-flags");
   if (targetFlags) {
     const damage = context.rollType === "damage" || message.flags?.["swade-tools"]?.rolltype === "damage"
       || message.significantRoll?.options?.rollType === "damage";
-    const anchor = damage ? content.querySelector("button.calculate-wounds") ?? content.querySelector(".swadetools-target-title")
+    const anchor = damage ? content.querySelector("button.calculate-wounds, button.better-combat-resolve-damage") ?? content.querySelector(".swadetools-target-title")
       : content.querySelector(".swadetools-target-title");
     if (anchor && anchor.previousElementSibling !== targetFlags) anchor.before(targetFlags);
   }
@@ -181,8 +202,8 @@ export function installChatLayout() {
     // native roll, damage, effect and template handlers remain attached.
     const binding = {frame: null};
     const observe = () => binding.observer.observe(root, {childList: true, subtree: true});
-    binding.observer = new MutationObserver(() => {
-      if (binding.frame !== null) return;
+    binding.observer = new MutationObserver(records => {
+      if (binding.frame !== null || records.every(({target}) => target.closest?.(".sbs-chat-description"))) return;
       binding.frame = requestAnimationFrame(() => {
         binding.frame = null;
         // Layout moves existing nodes. Do not observe our own changes and run
@@ -201,12 +222,14 @@ export function installChatLayout() {
     binding.ref = new WeakRef(binding);
     copies.add(binding.ref); observers.set(message.id, copies);
     if (!wiredRoots.has(root)) root.addEventListener("click", event => {
-      const portrait = event.target.closest(".sbe-target-row img");
+      const portrait = event.target.closest(".sbe-target-row .sbe-target-portrait");
       if (!portrait) return;
       event.preventDefault(); event.stopImmediatePropagation();
       const token = foundry.utils.fromUuidSync(portrait.closest(".sbe-target-row").dataset.tokenUuid);
       if (!canvas.ready || token?.parent.id !== canvas.scene.id || !token.object?.visible) return ui.notifications.warn(sbsI18n("swade-better-setting.UI.Thistargetisnotvisibleon_0a78971b2e"));
-      void canvas.animatePan({x: token.object.center.x, y: token.object.center.y});
+      const {x, y} = token.object.center;
+      void canvas.animatePan({x, y});
+      void canvas.ping({x, y}, {pull: false, style: CONFIG.Canvas.pings.types.PULSE});
     }, {capture: true});
     wiredRoots.add(root);
     // History cards are initially detached while Foundry builds the batch.

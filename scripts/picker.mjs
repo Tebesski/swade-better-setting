@@ -138,7 +138,7 @@ export class SkillPicker extends ChoicePicker {
       }
     }
   };
-  get favoriteFlag() { return this.mode === "traits" ? sbsI18n("swade-better-setting.UI.traitFavorites_fc3be74494") : sbsI18n("swade-better-setting.UI.skillFavorites_d2bc66c94c"); }
+  get favoriteFlag() { return this.mode === "traits" ? "traitFavorites" : "skillFavorites"; }
   async skills() { return librarySkills(); }
   async openSkillSheet(id) {
     // Foundry applies updates to the cached document, not the copies returned by getDocuments().
@@ -148,7 +148,13 @@ export class SkillPicker extends ChoicePicker {
   async _prepareContext(options) {
     const context = await super._prepareContext(options);
     const favorites = new Set(game.user.getFlag(MODULE_ID, this.favoriteFlag) ?? []);
-    const skills = (await this.skills()).map(item => ({
+    let notice;
+    const available = await this.skills().catch(error => {
+      notice = error.message;
+      console.warn(`${MODULE_ID} | Skill picker`, error);
+      return [];
+    });
+    const skills = available.map(item => ({
       key: item.id, favoriteKey: `skill:${item.id}`, name: item.name, img: item.img,
       detail: item.system.isCoreSkill ? sbsI18n("swade-better-setting.UI.Core_70ea1983c9") : "", core: item.system.isCoreSkill, kind: "skill"
     }));
@@ -164,7 +170,7 @@ export class SkillPicker extends ChoicePicker {
     if (this.mode === "traits") sections.push(section("Attributes", entries.filter(item => item.kind === "attribute" && !item.starred)));
     sections.push(section(sbsI18n("swade-better-setting.UI.CoreSkills_f0518e5e8d"), entries.filter(item => item.kind === "skill" && item.core && !item.starred)));
     sections.push(section("Skills", entries.filter(item => item.kind === "skill" && !item.core && !item.starred)));
-    return {...context, canCreate: !!this.onCreate, sections: sections.filter(group => group.rows.length),
+    return {...context, notice, canCreate: !!this.onCreate, sections: sections.filter(group => group.rows.length),
       searchLabel: sbsI18n("swade-better-setting.UI.Searchskillsandtraits_fea072e056"), emptyMessage: sbsI18n("swade-better-setting.UI.Nomatchingskillsortraits_110e325902")};
   }
   async _onRender(context, options) {

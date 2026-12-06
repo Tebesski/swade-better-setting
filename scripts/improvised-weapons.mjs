@@ -11,7 +11,8 @@ const traitName = (actor, swid) => actor.items.find(item => item.type === "skill
 export async function openInventoryItemBuilder(actor, {types} = {}) {
   if (!actor?.isOwner) return;
   const allowed = types ?? ["weapon", "armor", "shield", "gear", "consumable", ...(game.modules.get("swade-grid-inventory")?.active ? ["swade-grid-inventory.container"] : [])];
-  const choices = ["improvised", ...allowed.filter(type => CONFIG.Item.dataModels[type] || type === "effect")];
+  const choices = [...(allowed.includes("weapon") ? ["improvised"] : []),
+    ...allowed.filter(type => CONFIG.Item.dataModels[type] || type === "effect")];
   const field = (name, title, type = "text", value = "") => `<div class="form-group"><label>${esc(label(title))}</label><div class="form-fields"><input name="${name}" type="${type}" value="${esc(value)}"${type === "number" ? ' step="any"' : ""}></div></div>`;
   return foundry.applications.api.DialogV2.prompt({classes: ["sbs-improvised-builder", "sbs-standard-swade-sheet"],
     window: {title: label("Title")}, position: {width: 520}, rejectClose: false,
@@ -77,7 +78,9 @@ export async function openInventoryItemBuilder(actor, {types} = {}) {
         const tip = root.querySelector("[data-examples]"); tip.textContent = label("Examples") + " " + examples.join("; ");
         input("preset").dataset.tooltipText = tip.textContent;
       };
-      input("preset").addEventListener("change", preset); preset();
+      input("preset").addEventListener("change", preset);
+      if (input("type").value === "improvised") preset();
+      else root.querySelector("[data-constructor]").hidden = true;
       input("type").addEventListener("change", () => {
         root.querySelector("[data-constructor]").hidden = input("type").value !== "improvised";
         if (input("type").value === "improvised") preset(); else input("name").value = "";
@@ -124,8 +127,7 @@ export function installImprovisedWeapons() {
     root.dataset.sbsImprovisedBound = "true";
     root.addEventListener("click", event => {
       const button = event.target.closest('[data-action="createFavorite"], [data-action="createDocument"]');
-      if (!button || !(["inventory", "gear"].includes(button.closest("[data-tab]")?.dataset.tab) && ["weapon", "gear", undefined].includes(button.dataset.type)
-        || button.dataset.choices?.split(",").includes("weapon"))) return;
+      if (!button?.dataset.choices?.split(",").includes("weapon")) return;
       event.preventDefault(); event.stopImmediatePropagation();
       void openInventoryItemBuilder(app.actor).catch(error => ui.notifications.error(error.message));
     }, {capture: true});

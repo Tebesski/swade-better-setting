@@ -32,7 +32,7 @@
 
 /* Opted-in applications and panels receive this palette. Chat uses its native theme. */
 :is(
-  body.sbs-white-swade :is(.sbs-standard-swade-sheet, .sbs-party-sheet, .sbs-party-dialog, .application.swade.roll-dialog, #context-menu.sgi-menu),
+  body.sbs-white-swade :is(.sbs-standard-swade-sheet, .sbs-party-sheet, .sbs-party-dialog, .bmv-dialog, .bmv-application, .application.swade.roll-dialog, .better-combat-ammo-window, .better-combat-ammunition-sheet, .better-combat-weapon-sfx, .swade-hud-weapon-dialog, #context-menu.sgi-menu),
   body.sbs-white-setting :is(
     .sbs-picker:not(.sbs-power-picker, .sbt-catalog-dialog, .sbp-dialog, .sbe-app),
     .sbs-compendium-dialog:not(.sbt-library-dialog),
@@ -42,7 +42,7 @@
   body.sbs-white-powers :is(.sbp-dialog, .sbp-power-timers, .sbs-power-picker, .sbs-power-roll, .sbs-powers, .sbs-modifiers-tab, .sbs-casting-modifiers, .sbp-library-behaviors),
   body.sbs-white-effects :is(.sbe-app, .sbe-aegis, .sbe-targeted-adapter),
   body.sbs-white-subsystems-chase :is(.sbs-chase-theme, .sbs-subsystem-manager)
-):not(.chat-message, .chat-message *):not(:is(.application, .window-app).sheet:not(.sbs-standard-swade-sheet, .sbs-party-sheet, .sbs-skill-draft, .sbs-npc-item-draft, .sbe-aegis) *) {
+):not(.chat-message, .chat-message *):not(:is(.application, .window-app).sheet:not(.sbs-standard-swade-sheet, .sbs-party-sheet, .sbs-skill-draft, .sbs-npc-item-draft, .sbe-aegis, .better-combat-ammunition-sheet) *) {
   --sbs-paper: #fcfaf6;
   --sbs-surface: #fffdf9;
   --sbs-fill: #f4efe7;

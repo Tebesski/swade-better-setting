@@ -1,0 +1,48 @@
+<aside class="sbs-bestiary-filters">
+  <div class="sbs-bestiary-search">
+    <input type="search" data-item-query data-focus="item-browser-search" value="{{query}}" aria-label="{{localize 'swade-better-setting.ItemBrowser.Search'}}"
+      placeholder="{{localize 'swade-better-setting.ItemBrowser.Search'}}" autocomplete="off">
+    <button type="button" data-action="clear">{{localize "swade-better-setting.ItemBrowser.Clear"}}</button>
+  </div>
+  <details class="sbs-bestiary-filter" data-sync="item-sources">
+    <summary><i class="fa-solid fa-chevron-right" inert></i>{{localize "swade-better-setting.ItemBrowser.Sources"}}</summary>
+    <input type="search" data-source-query placeholder="{{localize 'swade-better-setting.ItemBrowser.SearchSources'}}"
+      aria-label="{{localize 'swade-better-setting.ItemBrowser.SearchSources'}}">
+    <div class="sbs-bestiary-checks">
+      {{#each sources}}
+        <label data-source-option><input type="checkbox" data-item-source value="{{key}}" {{checked checked}}> {{name}}</label>
+      {{/each}}
+    </div>
+  </details>
+  <details class="sbs-bestiary-filter" data-sync="item-details" open>
+    <summary><i class="fa-solid fa-chevron-right" inert></i>{{localize "swade-better-setting.ItemBrowser.Filters"}}</summary>
+    {{#each facets}}
+      <div class="sbs-bestiary-facet" data-field="{{key}}" {{#unless show}}hidden{{/unless}}>
+        {{#if bounds}}
+          <strong>{{title}}</strong>
+          <div class="sbs-item-browser-bounds" data-facet="{{key}}" role="group" aria-label="{{title}}">
+            <label><span>{{localize "swade-better-setting.ItemBrowser.Min"}}</span><input {{#if bulk}}type="text" autocomplete="off"{{else}}type="number" step="any"{{/if}} value="{{value.min}}"></label>
+            <label><span>{{localize "swade-better-setting.ItemBrowser.Max"}}</span><input {{#if bulk}}type="text" autocomplete="off"{{else}}type="number" step="any"{{/if}} value="{{value.max}}"></label>
+          </div>
+        {{else}}
+          <label>
+            <strong>{{title}}</strong>
+            {{#if select}}
+              <select data-facet="{{key}}">
+                <option value="">{{localize "swade-better-setting.ItemBrowser.Any"}}</option>
+                {{#each options}}<option value="{{key}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}
+              </select>
+            {{else}}
+              {{#if flagInput}}
+                <input type="search" data-facet="{{key}}" value="{{value}}"
+                  placeholder="{{localize 'swade-better-setting.ItemBrowser.FlagQuery'}}" autocomplete="off">
+              {{else}}
+                <input type="search" data-facet="{{key}}" value="{{value}}" placeholder="{{localize 'swade-better-setting.ItemBrowser.MatchText'}}" autocomplete="off">
+              {{/if}}
+            {{/if}}
+          </label>
+        {{/if}}
+      </div>
+    {{/each}}
+  </details>
+</aside>

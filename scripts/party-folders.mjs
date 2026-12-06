@@ -122,7 +122,9 @@ export function installPartyFolders() {
       if (folder && folder.name !== actor.name) await folder.update({name: actor.name});
     });
   });
-  Hooks.on("deleteActor", refreshParties);
+  Hooks.on("deleteActor", actor => {
+    if (isParty(actor) || (memberType(actor) && actor._source.folder)) refreshParties();
+  });
   Hooks.on("updateFolder", (folder, changes) => {
     if (folder.type === "Actor" && Object.hasOwn(changes, "folder")) refreshParties();
     const party = game.actors.get(folder.getFlag(MODULE_ID, "partyActor"));
@@ -131,7 +133,7 @@ export function installPartyFolders() {
       void schedule(() => party.update({name: folder.name}));
     }
   });
-  Hooks.on("deleteFolder", refreshParties);
+  Hooks.on("deleteFolder", folder => { if (folder.type === "Actor") refreshParties(); });
   if (authority()) void schedule(async () => {
     for (const party of game.actors.filter(isParty)) await ensurePartyFolder(party);
     refreshParties();

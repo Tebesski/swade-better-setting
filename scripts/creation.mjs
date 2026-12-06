@@ -86,11 +86,15 @@ export function initializeDraftSheet() {
         fields.append(checkbox);
         row.append(label, fields);
         core.after(row);
-        const names = new Set((await librarySkills()).map(item => normalizeName(item.name)));
         const nameInput = this.element.querySelector('[name="name"]');
-        const refresh = () => { row.hidden = names.has(normalizeName(nameInput.value)); };
-        nameInput.addEventListener("input", refresh);
-        refresh();
+        const pack = getPack();
+        if (pack?.visible && nameInput) void pack.getIndex().then(index => {
+          if (!row.isConnected) return;
+          const names = new Set(index.filter(item => item.type === "skill").map(item => normalizeName(item.name)));
+          const refresh = () => { row.hidden = names.has(normalizeName(nameInput.value)); };
+          nameInput.addEventListener("input", refresh);
+          refresh();
+        }).catch(error => console.warn(`${MODULE_ID} | Skill index`, error));
       }
       const footer = document.createElement("footer");
       footer.className = "sbs-skill-footer";
@@ -113,18 +117,20 @@ export function initializeDraftSheet() {
         const data = foundry.utils.mergeObject(this.document.toObject(), submitData, {inplace: false});
         data.name = data.name.trim();
         if (!data.name) throw new Error(sbsI18n("swade-better-setting.UI.Enteranamefortheskill_33c5ba7e3b"));
-        const skills = await librarySkills();
-        const exists = skills.some(item => normalizeName(item.name) === normalizeName(data.name));
         const clean = skillData(data);
         if (this.targetActor) {
           if (!this.targetActor.isOwner) throw new Error(sbsI18n("swade-better-setting.UI.Youdonothavepermissionto_a08e9eb79d"));
           if (this.targetActor.items.some(item => item.type === "skill" && normalizeName(item.name) === normalizeName(data.name))) {
             throw new Error(sbsI18n("swade-better-setting.UI.Thisactoralreadyhasaskill_a8b36cc73f"));
           }
+          const name = normalizeName(data.name);
+          const exists = getPack()?.index.some(item => item.type === "skill" && normalizeName(item.name) === name);
           if (!exists && (this.addToLibrary ?? true)) {
             foundry.utils.setProperty(clean, `flags.${MODULE_ID}.pendingLibrary`, true);
           }
         } else {
+          const skills = await librarySkills();
+          const exists = skills.some(item => normalizeName(item.name) === normalizeName(data.name));
           if (exists) throw new Error(sbsI18n("swade-better-setting.UI.Thecompendiumalreadyhasaskill_d732b4263f"));
           if (!game.user.isGM || getPack()?.locked) throw new Error(sbsI18n("swade-better-setting.UI.AGMmustunlocktheskill_dcaca7f5cf"));
         }
@@ -197,7 +203,7 @@ export async function openNPCFeatureDraft(type, onAdd, source) {
 }
 
 export async function createSkill({actor, data = {}} = {}) {
-  await librarySkills();
+  if (!actor) await librarySkills();
   if (actor ? !actor.isOwner : !game.user.isGM || getPack()?.locked) {
     throw new Error(sbsI18n("swade-better-setting.UI.Youdonothavepermissionto_0507b593fc"));
   }

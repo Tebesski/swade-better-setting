@@ -4,6 +4,15 @@ import {MODULE_ID, normalizeName, skillData, slug} from "./skills.mjs";
 import {boundedRead} from "./bestiary-catalog.mjs";
 import {isBasicSwadePack} from "./compendium-sources.mjs";
 
+async function readPacks(packs, read) {
+  const rows = [];
+  for (let i = 0; i < packs.length; i += 4) {
+    const batch = await Promise.all(packs.slice(i, i + 4).map(read));
+    rows.push(...batch);
+  }
+  return rows.flat();
+}
+
 export function copyItem(item) {
   const data = skillData(item);
   data._id = foundry.utils.randomID();
@@ -20,18 +29,19 @@ export async function itemChoices(type, {generate = false} = {}) {
     const label = categorized ? game.i18n.localize(item.system?.category?.trim() || sbsI18n("swade-better-setting.UI.Uncategorized_8d40d123b2")) : "";
     return {key, name: item.name, img: item.img, detail, label, category: normalizeName(label), system: item.system, flags: item.flags};
   };
-  const packs = game.packs.filter(pack => pack.visible && pack.documentName === "Item" && !isBasicSwadePack(pack));
-  const indexed = await Promise.all(packs.map(async pack => {
+  const packs = game.packs.filter(pack => pack.visible && pack.documentName === "Item" && !isBasicSwadePack(pack)
+    && (!pack.indexed || pack.index.some(entry => !entry.type || entry.type === type)));
+  const indexed = await readPacks(packs, async pack => {
     let index;
     try { index = await boundedRead(() => pack.getIndex({fields})); }
     catch (error) {
       console.warn(`${MODULE_ID} | Could not index ${pack.collection}`, error);
       index = pack.index;
     }
-    return index.filter(item => item.type === type).map(item => entry(item, item.uuid ?? pack.getUuid(item._id), pack.title));
-  }));
+    return index?.filter(item => item.type === type).map(item => entry(item, item.uuid ?? pack.getUuid(item._id), pack.title)) ?? [];
+  });
   const world = game.items.filter(item => item.type === type && item.visible).map(item => entry(item, item.uuid, sbsI18n("swade-better-setting.UI.Worlditems_523a8ea0e5")));
-  return [...world, ...indexed.flat()].sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail));
+  return [...world, ...indexed].sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail));
 }
 
 export function itemCategories(rows) {
@@ -56,10 +66,10 @@ export async function draggedLibraryItem(event) {
 export async function tableChoices() {
   const rows = game.tables.filter(table => table.visible).map(table => ({key: table.uuid, name: table.name, img: table.img, detail: sbsI18n("swade-better-setting.UI.Worldtables_f25bfc1003")}));
   const packs = game.packs.filter(pack => pack.visible && pack.documentName === "RollTable");
-  const indexed = await Promise.all(packs.map(async pack => {
+  const indexed = await readPacks(packs, async pack => {
     const index = await boundedRead(() => pack.getIndex()).catch(() => pack.index);
-    return index.map(table => ({key: pack.getUuid(table._id), name: table.name, img: table.img, detail: pack.title}));
-  }));
-  return [...rows, ...indexed.flat()].sort((a, b) => a.name.localeCompare(b.name));
+    return index?.map(table => ({key: pack.getUuid(table._id), name: table.name, img: table.img, detail: pack.title})) ?? [];
+  });
+  return [...rows, ...indexed].sort((a, b) => a.name.localeCompare(b.name));
 }
 

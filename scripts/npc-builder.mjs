@@ -1,8 +1,8 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {librarySkills} from "./library.mjs";
 import {ChoicePicker} from "./picker.mjs";
-import {ATTRIBUTES, RANKS, advancementStrength, bounded, formatCR, parseCR, traitAtLeast} from "./npc-math.mjs";
-import {EFFECTS, EFFECT_TEMPLATE, ROLE_PROFILES, actorTrait, attackTags, damageBenchmarks, estimateActor, findAttackTrait, makePreset, npcSource, rankIndex, sizeStrength, traitAttribute, usesMelee} from "./npc-data.mjs";
+import {ATTRIBUTES, MAX_COMBAT_CONTRIBUTION, RANKS, advancementStrength, attackRating, bounded, combatContribution, formatCR, parseCR, referencePC, traitAtLeast} from "./npc-math.mjs";
+import {EFFECTS, EFFECT_TEMPLATE, ROLE_PROFILES, actorTrait, attackTags, damageBenchmarks, estimateActor, findAttackTrait, makePreset, npcSource, rankIndex, sizeStrength, traitAttribute, usesMelee, withCombatContribution} from "./npc-data.mjs";
 import {BETTER_POWERS, GENERAL_ENTRY, addCastingEntry, validEntryName} from "./npc-casting.mjs";
 import {MODULE_ID, STANDARD_SKILLS, normalizeName, skillData, slug} from "./skills.mjs";
 import {boundedRead} from "./bestiary-catalog.mjs";
@@ -26,6 +26,10 @@ const FEATURE_TYPES = {get edge() { return sbsI18n("swade-better-setting.UI.Edge
   get armor() { return sbsI18n("swade-better-setting.UI.Armor_a592855d05"); }, get shield() { return sbsI18n("swade-better-setting.UI.Shields_36786280d5"); }, get gear() { return sbsI18n("swade-better-setting.UI.Gear_d6eaec65e7"); }, get consumable() { return sbsI18n("swade-better-setting.UI.Consumables_7cb53ac085"); }, get effect() { return sbsI18n("swade-better-setting.UI.Effect_2252d5cf93"); }};
 const ATTACK_OPTIONS_TEMPLATE = `modules/${MODULE_ID}/templates/npc-attack-options.hbs`;
 const SIGNATURE = "signature";
+const EXTRA_TRAINING = {
+  "": "RankTraining", basic: "BasicExtra", experienced: "ExperiencedExtra", elite: "EliteExtra"
+};
+const isEdgeOrHindrance = item => ["edge", "hindrance"].includes(item?.type);
 const INITIATIVE = [
   {key: "hasLevelHeaded", get label() { return sbsI18n("swade-better-setting.UI.LevelHeaded_e9b7312c80"); }, get hint() { return sbsI18n("swade-better-setting.UI.DrawtwoActionCardsandchoose_b02e436217"); }},
   {key: "hasImpLevelHeaded", get label() { return sbsI18n("swade-better-setting.UI.ImprovedLevelHeaded_ec4a9442b2"); }, get hint() { return sbsI18n("swade-better-setting.UI.DrawthreeActionCardsandchoose_15e25f3749"); }},
@@ -96,6 +100,7 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       },
       removeFeature: function (_event, target) {
         const key = target.dataset.key;
+        this.trackFeature(this.features.find(item => item._id === key));
         const loadout = this.loadoutItems.get(key);
         if (loadout) this.removedLoadout.add(loadout);
         this.loadoutItems.delete(key);
@@ -118,8 +123,8 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
 
   constructor(folder) {
     super();
-    this.draft = {name: "", rank: RANKS[0], role: "soldier", focus: archetypeLibrary().soldier.focus, wildcard: false,
-      bennies: 2, cr: null, tags: "", folder: folder ?? "", disposition: CONST.TOKEN_DISPOSITIONS.HOSTILE,
+    this.draft = {name: "", rank: RANKS[0], role: "soldier", focus: archetypeLibrary().soldier.focus, wildcard: false, training: "",
+      bennies: 2, cr: null, combatContribution: 0, tags: "", folder: folder ?? "", disposition: CONST.TOKEN_DISPOSITIONS.HOSTILE,
       signatureId: uid(), signatureEntry: null, signatureOptions: {shared: {}, weapon: {}, ranged: {}},
       spellcasting: {}, powerEntries: {}, defenses: {}, effects: [], initiative: {}};
     this.attackTags = new Map();
@@ -349,7 +354,8 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
   applyPreset() {
     const {role, rank, focus} = this.draft;
     const profile = this.archetype;
-    const {skills, attributes, ...fields} = makePreset(role, rank, focus, this.edited.has("mode") ? this.draft.mode : undefined, this.draft.wildcard, profile);
+    const {skills, attributes, ...fields} = makePreset(role, rank, focus, this.edited.has("mode") ? this.draft.mode : undefined,
+      this.draft.wildcard, profile, this.draft.training);
     const movement = profile.movement && namedMovement(profile.movement);
     if (movement) Object.assign(fields, movementValues(movement));
     fields.size = bounded(fields.size + (this.ancestry?.size ?? 0), -4, 20);
@@ -385,7 +391,8 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
     if (this.draft.core) for (const [key, entry] of this.catalog) {
       if (entry.item?.system.isCoreSkill) {
         const die = entry.item.system.die;
-        defaults.set(key, {name: entry.name, die: {...die, sides: Math.min(12, die.sides + 2 * Math.floor(rankIndex(rank) / 2))}});
+        const growth = !this.draft.training || this.draft.wildcard ? Math.floor(rankIndex(rank) / 2) : 0;
+        defaults.set(key, {name: entry.name, die: {...die, sides: Math.min(12, die.sides + 2 * growth)}});
       }
     }
     const features = [...this.features, ...this.ancestry?.items ?? []];
@@ -466,12 +473,63 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
     return structuredClone(npcSource(draft, items, this.token, uid, effects));
   }
 
+  previewActor() {
+    return new CONFIG.Actor.documentClass(this.source({preview: true}));
+  }
+
+  trackFeature(item) {
+    if (!isEdgeOrHindrance(item)) return;
+    this.featureChange = {name: item.name, before: estimateActor(this.previewActor())};
+  }
+
+  featureImpact(estimate) {
+    const change = this.featureChange;
+    if (!change) return null;
+    if (change.text) return change.text;
+    const before = change.before;
+    const cr = rating => rating.rated ? formatCR(rating.cr) : "—";
+    const number = new Intl.NumberFormat(game.i18n.lang, {maximumFractionDigits: 1});
+    const delta = (estimate.strength - before.strength) * 100;
+    const text = Math.abs(delta) < 0.05
+      ? sbsI18n("swade-better-setting.CR.FeatureNoChange", {name: change.name})
+      : sbsI18n("swade-better-setting.CR.FeatureChange", {name: change.name, before: cr(before), after: cr(estimate),
+        delta: (delta > 0 ? "+" : "") + number.format(delta)});
+    const defenses = [["parry", "Parry"], ["toughness", "Toughness"], ["armor", "Armor"], ["wounds", "Wounds"]]
+      .filter(([key]) => before.profile[key] !== estimate.profile[key])
+      .map(([key, label]) => `${game.i18n.localize(`SWADE.${label}`)} ${before.profile[key]} → ${estimate.profile[key]}`);
+    change.text = [text, ...defenses].join(" · ");
+    return change.text;
+  }
+
+  renderRating() {
+    return this.render({parts: this.parts.build?.querySelector('[data-section="balance"][open]') ? ["identity", "build"] : ["identity"]});
+  }
+
+  balanceReview(estimate) {
+    const {profile, woundCap} = estimate;
+    const rank = this.comparisonRank ?? this.draft.rank;
+    const target = referencePC(Math.max(0, rankIndex(rank)));
+    const number = new Intl.NumberFormat(game.i18n.lang, {style: "percent", maximumFractionDigits: 1});
+    const rows = (attacker, defender, incoming) => attacker.attacks.flatMap(attack =>
+      attack.shots > 1 ? [{...attack, shots: 1, multiple: true}, {...attack, multiple: true}] : [attack]
+    ).map(attack => {
+      const {hit, raise, wound} = attackRating(attack, defender, 0, woundCap);
+      const name = incoming ? MODES[attack.mode] : attack.name;
+      const label = attack.multiple ? sbsI18n("swade-better-setting.CR.AttackDice", {name, count: attack.shots}) : name;
+      return {name: label, hit: number.format(hit), raise: number.format(raise),
+        wound: number.format(wound), penalized: number.format(attackRating(attack, defender, -2, woundCap).wound)};
+    });
+    return {outgoing: rows(profile, target, false), incoming: rows(target, profile, true),
+      warnings: estimate.warnings, rank, parry: target.parry, toughness: target.toughness, armor: target.armor};
+  }
+
   async _prepareContext(options) {
     const ctx = await super._prepareContext(options);
     const draft = this.draft;
     const labels = attributeLabels();
-    const actor = new CONFIG.Actor.documentClass(this.source({preview: true}));
+    const actor = this.previewActor();
     const estimate = estimateActor(actor);
+    const rating = withCombatContribution(estimate, draft.combatContribution);
     const {parry, toughness, armor, wounds} = estimate.profile;
     const attackRows = this.features.filter(item => item.type === "weapon").map(item => ({...item,
       details: attackDetails(item._id, {system: item.system, weapon: true, ranged: item.system.rangeType !== 0,
@@ -507,9 +565,14 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       art: this.token.prototypeToken.texture?.src || actor.prototypeToken.texture.src || actor.img,
       power: draft.mode === "power", ranged: draft.mode === "ranged", hasAttack: draft.mode !== "none",
       castingEntries, castingRules: CASTING_RULES, hasBetterPowers, entryChoices, attackRows, signatureDetails,
-      cr: draft.cr === null && !estimate.rated ? "" : formatCR(draft.cr ?? estimate.cr),
+      trainingOptions: Object.fromEntries(Object.entries(EXTRA_TRAINING).map(([key, label]) => [key, sbsI18n(`swade-better-setting.CR.${label}`)])),
+      cr: draft.cr === null && !rating.rated ? "" : formatCR(draft.cr ?? rating.cr),
       crHint: [sbsI18n("swade-better-setting.UI.CRmeasuresequivalentWildCardPC_033b9514ca"),
-        estimate.coverage, ...estimate.warnings].join("\n"), damageError: this.damageError,
+        rating.coverage, ...rating.warnings].join("\n"),
+      featureImpact: this.featureImpact(estimate),
+      balance: this.balanceOpen && options.parts.includes("build") ? this.balanceReview(estimate) : null,
+      comparisonRank: this.comparisonRank ?? "", maxContribution: MAX_COMBAT_CONTRIBUTION,
+      hasManualRating: draft.cr !== null, damageError: this.damageError,
       initiative: INITIATIVE.map(option => ({...option, checked: draft.initiative[option.key]})),
       tinyMelee: draft.size === -4 && draft.mode === "melee",
       defenses: {parry, toughness, armor}, wounds};
@@ -529,6 +592,14 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       if (!options.parts.includes(part)) continue;
       for (const name of ["change", "input"]) this.parts[part].addEventListener(name, event => this.changeField(event).catch(report));
     }
+    if (options.parts.includes("build")) {
+      const details = this.parts.build.querySelector('[data-section="balance"]');
+      details.addEventListener("toggle", () => {
+        if (!details.isConnected || !!this.balanceOpen === details.open) return;
+        this.balanceOpen = details.open;
+        if (details.open) void this.render({parts: ["build"]}).catch(report);
+      });
+    }
   }
 
   async changeField(event) {
@@ -544,7 +615,7 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       const cr = parseCR(input.value);
       if (cr === undefined) ui.notifications.warn(sbsI18n("swade-better-setting.UI.EnteraCreatureRatingbetween2_f2f3095b31"));
       else this.draft.cr = cr;
-      return this.render({parts: ["identity"]});
+      return this.renderRating();
     }
     if (input.dataset.defense) {
       const key = input.dataset.defense;
@@ -553,7 +624,15 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
         const value = Math.trunc(input.valueAsNumber);
         this.draft.defenses[key] = key === "armor" ? Math.max(0, value) : value;
       }
-      return this.render({parts: ["identity"]});
+      return this.renderRating();
+    }
+    if (input.matches("[data-combat-contribution]")) {
+      this.draft.combatContribution = combatContribution(input.valueAsNumber);
+      return this.renderRating();
+    }
+    if (input.matches("[data-comparison-rank]")) {
+      this.comparisonRank = RANKS.includes(input.value) ? input.value : undefined;
+      return this.render({parts: ["build"]});
     }
     if (input.name === "featureType") { this.featureType = input.value; return; }
     if (path === "ancestry") return this.setAncestry(input.value);
@@ -601,6 +680,11 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       else row.data.system.die[field] = bounded(Number(input.value), Number(input.min || 4), Number(input.max || 12));
       row.custom = true;
     } else if (path) {
+      if (path === "training") {
+        this.draft.training = Object.hasOwn(EXTRA_TRAINING, input.value) ? input.value : "";
+        this.applyPreset();
+        return this.renderDraft();
+      }
       const {value} = input;
       const bounds = LIMITS[path] ?? [Number(input.min || -20), Number(input.max || 20)];
       const number = input.type === "number" || input.dataset.number !== undefined;
@@ -617,7 +701,7 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       if (["rank", "role", "focus", "core", "mode", "size", "wildcard", sbsI18n("swade-better-setting.UI.signatureEntry_2a9b25492e"), "trait"].includes(path)) this.applyPreset();
       if (["rank", "role", "focus", "mode", "core", "wildcard", "size", sbsI18n("swade-better-setting.UI.signatureEntry_2a9b25492e"), sbsI18n("swade-better-setting.UI.signatureRof_39f79eba79"), "trait", "damage", sbsI18n("swade-better-setting.UI.attackName_946792a692")].includes(path)) return this.renderDraft();
     } else return;
-    if (!["name", "tags"].includes(path)) return this.render({parts: ["identity"]});
+    if (!["name", "tags"].includes(path)) return this.renderRating();
   }
 
   async pickSize() {
@@ -780,6 +864,7 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
         if (!this.draft.spellcasting[entryId]) throw new Error(sbsI18n("swade-better-setting.UI.Thatspellcastingentrywasremoved_ec2efa3dbf"));
         this.draft.powerEntries[copy._id] = entryId;
       }
+      this.trackFeature(copy);
       this.features.push(copy);
       if (type === "edge") await this.syncOptions();
       else {
@@ -927,6 +1012,7 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
         else {
           data.system.swid ||= slug(data.name);
         }
+        this.trackFeature(data);
         if (original) {
           const index = list.indexOf(original);
           if (index < 0) return;

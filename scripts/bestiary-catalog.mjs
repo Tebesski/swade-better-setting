@@ -7,7 +7,7 @@ import {MODULE_ID} from "./skills.mjs";
 export const ROW_FIELDS = ["system.wildcard", "system.advances.rank", "system.advances.value",
   `flags.${MODULE_ID}.npc.rank`, `flags.${MODULE_ID}.npc.cr`];
 const FLAG_FIELDS = ["flags", "prototypeToken.flags", "items.flags", "effects.flags"].flatMap(path =>
-  ["tags", sbsI18n("swade-better-setting.UI.excludedTags_e68b10a6ab")].map(key => `${path}.${EFFECTS}.${key}`));
+  ["tags", "excludedTags", "hideFromPlayers"].map(key => `${path}.${EFFECTS}.${key}`));
 const DETAIL_FIELDS = ["system.additionalStats", "system.wounds.max", "system.stats.size", "system.details.species.name",
   "items.name", "items.type", "items.img", "items.system.actions.additional", "items.system.equipStatus", "items.system.arcane",
   "items.effects", "effects.name", "effects.img", "effects.disabled", "effects.system.changes", "effects.changes", ...FLAG_FIELDS];
@@ -44,6 +44,12 @@ export class BestiaryCatalog {
   }
 
   facets(row) { return this.authored.get(row.uuid); }
+
+  forget(uuid) {
+    this.authored.delete(uuid);
+    this.wounds.delete(uuid);
+    this.ratings.delete(uuid);
+  }
 
   choices(rows, group) {
     const choices = new Map();
@@ -118,9 +124,10 @@ export class BestiaryCatalog {
     }
   }
 
-  async loadAuthored(rows, active, onProgress) {
+  async loadAuthored(rows, active, onProgress, woundsOnly = false) {
     const effectsAPI = globalThis.game?.modules?.get(EFFECTS)?.api;
-    const groups = [...this.groupBySource(rows.filter(row => !this.authored.has(row.uuid)))];
+    const cache = woundsOnly ? this.wounds : this.authored;
+    const groups = [...this.groupBySource(rows.filter(row => !cache.has(row.uuid)))];
     const load = async ([source, group]) => {
       if (!active()) return;
       let index;
@@ -133,21 +140,21 @@ export class BestiaryCatalog {
         await yieldToUI();
         if (!active()) return;
         for (const row of group.slice(i, i + 128)) {
-          if (this.authored.has(row.uuid)) continue;
+          if (cache.has(row.uuid)) continue;
           const record = row.inspectable ? (source.pack ? index?.get(row.id) : game.actors.get(row.id)) : null;
           try {
-            this.authored.set(row.uuid, record ? npcFacets(record, effectsAPI) : empty);
+            if (!woundsOnly) this.authored.set(row.uuid, record ? npcFacets(record, effectsAPI) : empty);
             // Prepared world actors already expose the final capacity. Compendium NPCs
             // need full preparation if capacity is missing or an effect could change it.
             const capacity = record?.system?.wounds?.max;
-            if (!source.pack || !record || (capacity != null && !hasWoundAdjustment(record))) {
+            if (!this.wounds.has(row.uuid) && (!source.pack || !record || (capacity != null && !hasWoundAdjustment(record)))) {
               this.wounds.set(row.uuid, capacity ?? null);
             }
           }
           catch (error) {
             this.onFailure(source, error);
-            this.authored.set(row.uuid, empty);
-            this.wounds.set(row.uuid, null);
+            if (!woundsOnly) this.authored.set(row.uuid, empty);
+            if (!this.wounds.has(row.uuid)) this.wounds.set(row.uuid, null);
           }
         }
       }
@@ -159,7 +166,8 @@ export class BestiaryCatalog {
   }
 
   async loadFacets(rows, groups, active, onProgress) {
-    await this.loadAuthored(rows, active, onProgress);
+    const woundsOnly = groups.length === 1 && groups[0] === "wounds";
+    await this.loadAuthored(rows, active, onProgress, woundsOnly);
     if (groups.includes("wounds")) {
       await this.loadActors(rows.filter(row => !this.wounds.has(row.uuid)), active, (row, actor) => {
         this.wounds.set(row.uuid, actor?.system?.wounds?.max ?? null);

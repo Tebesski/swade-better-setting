@@ -4,6 +4,8 @@ export const ATTRIBUTES = ["agility", "smarts", "spirit", "strength", "vigor"];
 export const ROUNDS = 4;
 export const bounded = (value, min, max) => Math.min(max, Math.max(min, value));
 export const MIN_CR = -2;
+export const MAX_COMBAT_CONTRIBUTION = 1000;
+export const combatContribution = value => Number.isFinite(value) ? bounded(Math.round(value), 0, MAX_COMBAT_CONTRIBUTION) : 0;
 export function roundCR(value) {
   const step = value > 0 && value < 1 ? .5 : 1;
   return Math.max(MIN_CR, Math.round(value / step) * step) + 0;
@@ -121,6 +123,8 @@ export function attackTrait(attack, target, penalty) {
   return {...attack.trait, modifier: (attack.trait.modifier ?? 0) + penalty + target.scale - attack.scale + defense};
 }
 
+export const attackTargetNumber = (attack, target) => attack.mode === "melee" ? target.parry : 4;
+
 export function hitDamage(attack, target, woundCap, soak) {
   if ((target.heavyArmor && !attack.heavyWeapon) || (attack.tinyMelee && (target.scale >= -2 || target.toughness > 1))) {
     const miss = Float64Array.of(1, 0);
@@ -140,7 +144,7 @@ export function hitDamage(attack, target, woundCap, soak) {
 
 export function hitChances(attack, target, penalty) {
   const trait = attackTrait(attack, target, penalty);
-  const tn = attack.mode === "melee" ? target.parry : 4;
+  const tn = attackTargetNumber(attack, target);
   // One arcane roll decides both activation and accuracy. A target-side bonus
   // can improve a hit, but cannot turn a failed activation into a cast.
   const activation = attack.mode === "power" ? traitAtLeast({...attack.trait,
@@ -265,7 +269,7 @@ export function attackRating(attack, target, penalty = 0, woundCap = 0) {
     return {hit, raise, wound, pressure, activation};
   }
   const trait = attackTrait(attack, target, penalty - (attack.recoil ? 2 : 0));
-  const volleys = volleyOdds(trait, 4, attack.shots);
+  const volleys = volleyOdds(trait, attackTargetNumber(attack, target), attack.shots);
   const {normal, raised} = hitDamage(attack, target, woundCap, false);
   const states = new Map();
   for (const volley of volleys) {
@@ -338,7 +342,7 @@ export function combatEstimate(profile, {woundCap = 0, opponent = STANDARD} = {}
     if (!(attack.shots > 1)) return [{weight, hits: [strike(attack, profile, 0, woundCap, {soak: true}).outcomes]}];
     const trait = attackTrait(attack, profile, attack.recoil ? -2 : 0);
     const {normal, raised} = hitDamage(attack, profile, woundCap, true);
-    return volleyOdds(trait, 4, attack.shots).map(({hits, raises, chance}) => ({
+    return volleyOdds(trait, attackTargetNumber(attack, profile), attack.shots).map(({hits, raises, chance}) => ({
       weight: weight * chance, hits: [...Array(hits).fill(normal), ...Array(raises).fill(raised)]
     }));
   });
@@ -451,14 +455,17 @@ export function advancementStrength(advances, woundCap = 0) {
   return strengths[i] + (strengths[i + 1] - strengths[i]) * (step - i);
 }
 
-export function creatureRating(profile, woundCap = 0) {
-  const estimate = combatBenchmark(profile, woundCap);
-  const {novice, strengths} = advancementCurve(woundCap);
-  const strength = estimate.score / novice;
+export function ratingAtStrength(strength, woundCap = 0) {
+  const {strengths} = advancementCurve(woundCap);
   const upper = strengths.findIndex(anchor => anchor > strength);
   const i = upper === -1 ? strengths.length - 2 : Math.max(0, upper - 1);
   const rawCR = strength <= 1 ? Math.log2(Math.max(2 ** MIN_CR, strength)) : 4 * (i + (strength - strengths[i]) / (strengths[i + 1] - strengths[i]));
-  return {...estimate, cr: roundCR(rawCR), rawCR, strength};
+  return {cr: roundCR(rawCR), rawCR, strength};
+}
+
+export function creatureRating(profile, woundCap = 0) {
+  const estimate = combatBenchmark(profile, woundCap);
+  return {...estimate, ...ratingAtStrength(estimate.score / advancementCurve(woundCap).novice, woundCap)};
 }
 
 export function encounterThreat(enemies, party, {partyPresent = false} = {}) {

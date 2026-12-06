@@ -334,7 +334,7 @@ export function registerPartyVaults() {
       Hooks.callAll("sbsPartyInventoryChanged");
       for (const {party, refresh} of recoveryWindows.values()) refresh(party);
     }});
-  for (const hook of [sbsI18n("swade-better-setting.UI.createItem_2be87307d5"), sbsI18n("swade-better-setting.UI.updateItem_fc765ef48a"), sbsI18n("swade-better-setting.UI.deleteItem_0259ed622a")]) Hooks.on(hook, item => {
+  for (const hook of ["createItem", "updateItem", "deleteItem"]) Hooks.on(hook, item => {
     for (const {party, refresh} of recoveryWindows.values()) {
       if (item.actor === party || isVaultFor(party, item.actor?.uuid)) refresh(party);
     }

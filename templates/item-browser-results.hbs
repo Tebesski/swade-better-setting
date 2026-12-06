@@ -1,0 +1,35 @@
+<section class="sbs-bestiary-results">
+  <button type="button" data-action="create"><i class="fa-solid fa-plus" inert></i> {{createLabel}}</button>
+  <div class="sbs-bestiary-status">
+    <span role="status">{{#if loading}}{{localize "swade-better-setting.ItemBrowser.Loading"}}{{else}}{{localize "swade-better-setting.ItemBrowser.Results" count=count}}{{/if}}</span>
+    <button type="button" class="icon fa-solid fa-rotate-right" data-action="refresh" {{disabled loading}}
+      aria-label="{{localize 'swade-better-setting.ItemBrowser.Refresh'}}" data-tooltip-text="{{localize 'swade-better-setting.ItemBrowser.Refresh'}}"></button>
+  </div>
+  {{#if failed}}<p class="hint">{{localize "swade-better-setting.ItemBrowser.Failed" sources=failed}}</p>{{/if}}
+  <ol class="sbs-bestiary-list unmarked-list">
+    {{#each rows}}
+      <li data-uuid="{{uuid}}" {{#if dragType}}draggable="true" data-drag-type="{{dragType}}"{{/if}}>
+        {{#if status}}<div class="sbs-bestiary-npc sbs-condition-label">{{else}}
+        <button type="button" class="sbs-bestiary-npc" data-action="preview">
+        {{/if}}
+          {{#if img}}<img src="{{img}}" alt="" loading="lazy" draggable="false">{{/if}}
+          <span><b>{{name}}</b><small>{{sourceName}}{{#if origin}} · {{origin}}{{/if}}</small></span>
+        {{#if status}}</div>{{else}}</button>{{/if}}
+        <span class="sbs-bestiary-badges">
+          {{#if badge}}<span class="sbs-bestiary-rank">{{badge}}</span>{{/if}}
+          <button type="button" class="icon fa-solid fa-plus" data-action="select"
+            aria-label="{{localize 'swade-better-setting.ItemBrowser.AddToActor' name=name}}" data-tooltip-text="{{localize 'swade-better-setting.ItemBrowser.AddToActor' name=name}}"></button>
+        </span>
+      </li>
+    {{else}}
+      {{#unless loading}}<li>{{localize "swade-better-setting.ItemBrowser.Empty"}}</li>{{/unless}}
+    {{/each}}
+  </ol>
+  {{#if (or previous next)}}
+    <nav class="sbs-bestiary-pages">
+      <button type="button" data-action="previous" {{disabled (not previous)}}>{{localize "swade-better-setting.ItemBrowser.Previous"}}</button>
+      <span>{{page}} / {{pages}}</span>
+      <button type="button" data-action="next" {{disabled (not next)}}>{{localize "swade-better-setting.ItemBrowser.Next"}}</button>
+    </nav>
+  {{/if}}
+</section>

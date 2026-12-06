@@ -1,5 +1,5 @@
 import {t as sbsI18n} from "./i18n.mjs";
-import {MODULE_ID, PACK_ID, normalizeName, skillData, withCoreSkills} from "./skills.mjs";
+import {MODULE_ID, PACK_ID, legacyParrySkill, normalizeName, skillData, withCoreSkills} from "./skills.mjs";
 import {getPack, isPrimaryGM, librarySkills, storeSkill} from "./library.mjs";
 import {createSkill} from "./creation.mjs";
 import {SkillPicker} from "./picker.mjs";
@@ -12,7 +12,10 @@ export function openLibrary() {
 
 export function openActorSkills(actor) {
   const existing = actorSkillPickers.get(actor.uuid);
-  if (existing?.rendered) { existing.bringToFront(); return existing.render({force: true}); }
+  if (existing) {
+    if (existing.rendered) existing.bringToFront();
+    return existing.render({force: true});
+  }
   const picker = new SkillPicker({actor, onCreate: () => createSkill({actor}), onSelect: async (_value, entry) => {
     if (!actor.isOwner) throw new Error(sbsI18n("swade-better-setting.UI.Youdonothavepermissionto_a08e9eb79d"));
     const skill = (await librarySkills()).find(item => item.id === entry.key);
@@ -22,7 +25,8 @@ export function openActorSkills(actor) {
       ui.notifications.info(sbsI18n("swade-better-setting.UI.isalreadyonthisactor_df4ce374b3", {p0: (skill.name)}));
       return;
     }
-    await CONFIG.Item.documentClass.create(skillData(skill), {parent: actor, renderSheet: true});
+    const added = await CONFIG.Item.documentClass.create(skillData(skill), {parent: actor, renderSheet: false});
+    if (added) ui.notifications.info(sbsI18n("swade-better-setting.ItemBrowser.Added", {name: added.name}));
   }});
   actorSkillPickers.set(actor.uuid, picker);
   return picker.render({force: true});
@@ -40,16 +44,29 @@ export function wrapMethod(object, name, wrapper) {
 
 export function installCoreSkills() {
   for (const type of ["character", "npc"]) {
-    wrapMethod(CONFIG.Actor.dataModels[type].prototype, "_preCreate", async function (original, ...args) {
+    const model = CONFIG.Actor.dataModels[type].prototype;
+    if (typeof model.getParryBaseSkill === "function") {
+      wrapMethod(model, "getParryBaseSkill", function (original) {
+        const skill = original();
+        if (skill) return skill;
+        const swid = this.details.parryBaseSwid?.trim().toLowerCase()
+          || String(game.settings.get("swade", "parryBaseSwid") ?? "").trim().toLowerCase();
+        return legacyParrySkill(this.parent.itemTypes.skill ?? [], swid);
+      });
+    }
+    wrapMethod(model, "_preCreate", async function (original, ...args) {
       const actor = this.parent;
-      if (actor.pack) return original(...args);
+      if (actor.pack || (type === "npc" && typeof actor.getFlag(MODULE_ID, "npc")?.coreSkills === "boolean")) return original(...args);
       const items = actor.toObject().items ?? [];
       // Await the system setup first, then replace its fixed PC core list with the library's list.
       const allowed = await original(...args);
       if (allowed === false) return false;
-      // Builder drafts already include the exact skill list chosen by the GM.
-      if (type === "npc" && typeof actor.getFlag(MODULE_ID, "npc")?.coreSkills === "boolean") return allowed;
-      const cores = (await librarySkills()).filter(item => item.system.isCoreSkill);
+      let cores;
+      try { cores = (await librarySkills()).filter(item => item.system.isCoreSkill); }
+      catch (error) {
+        console.warn(`${MODULE_ID} | Using native actor defaults because the skill compendium is unavailable`, error);
+        return allowed;
+      }
       // Preserve SWADE's Unskilled roll when the system created it for a fresh PC.
       if (type === "character" && !items.some(item => item.type === "skill")) {
         const unskilled = actor.items.find(item => item.type === "skill" &&
@@ -64,6 +81,11 @@ export function installCoreSkills() {
 
 export function installSheetHooks(openCompendium) {
   installSkillContextMenu();
+  Hooks.on("closeApplicationV2", app => {
+    if (!(app instanceof SkillPicker)) return;
+    const uuid = app.actor?.uuid;
+    if (actorSkillPickers.get(uuid) === app) actorSkillPickers.delete(uuid);
+  });
   // The character sheet already opens skills after a drop. Match it on NPC sheets.
   wrapMethod(game.swade.sheets.SwadeNPCSheet.prototype, "_onDropItemCreate", async function (original, ...args) {
     const items = await original(...args);
