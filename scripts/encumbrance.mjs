@@ -1,6 +1,7 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID} from "./skills.mjs";
 import {wrapMethod} from "./integrations.mjs";
+import {moduleScriptBase} from "./module-imports.mjs";
 
 const ARMOR_SETTING = "armorStrengthPenalties";
 const ENCUMBRANCE_SETTING = "effectEncumbrance";
@@ -207,8 +208,8 @@ async function resistOverload(actor) {
 
 async function installToolsCompatibility() {
   if (!game.modules.get("swade-tools")?.active) return;
-  const path = foundry.utils.getRoute("modules/swade-tools/scripts/class/CharRoll.js");
-  const {default: CharRoll} = await import(new URL(path, window.location.href).href);
+  const base = await moduleScriptBase("swade-tools");
+  const {default: CharRoll} = await import(new URL("scripts/class/CharRoll.js", base).href);
   if (typeof CharRoll.prototype.agilityMods !== "function") return;
   wrapMethod(CharRoll.prototype, "agilityMods", function (original) {
     if (!creature(this.actor)) return original();

@@ -3,7 +3,7 @@ import {MODULE_ID} from "./skills.mjs";
 import {initializeLibrary, processPendingSkill, processPendingSkills} from "./library.mjs";
 import {initializeActionLibrary, libraryActions} from "./action-library.mjs";
 import {createSkill, initializeDraftSheet} from "./creation.mjs";
-import {SkillPicker} from "./picker.mjs";
+import {ChoicePicker, SkillPicker} from "./picker.mjs";
 import {installCoreSkills, installSheetHooks, openActorSkills, openLibrary} from "./integrations.mjs";
 import {installBestiary, openBestiary} from "./bestiary.mjs";
 import {openNPCBuilder} from "./npc-builder.mjs";
@@ -98,6 +98,7 @@ Hooks.once("setup", () => {
       const targeting = game.modules.get("swade-better-combat")?.api?.withAdvancedTargeting;
       return targeting ? targeting(options, execute) : execute();
     }, openInventoryItemBuilder, openItemBrowser, handlesTokenDrops: game.system.id === "swade",
+    openChoicePicker: options => new ChoicePicker(options).render({force: true}),
     openTraitPicker: (onSelect, {title = sbsI18n("swade-better-setting.UI.Chooseatrait_0650f3338f"), ...options} = {}) => new SkillPicker({mode: "traits", onSelect, ...options, window: {title}}).render({force: true})};
 });
 

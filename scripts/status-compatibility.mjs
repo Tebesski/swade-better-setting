@@ -1,4 +1,5 @@
 import {wrapMethod} from "./integrations.mjs";
+import {moduleScriptBase} from "./module-imports.mjs";
 
 const pending = new WeakMap();
 async function setShaken(actor, active) {
@@ -13,11 +14,7 @@ async function setShaken(actor, active) {
 
 export async function installStatusCompatibility() {
   if (!game.modules.get("swade-tools")?.active) return;
-  const path = foundry.utils.getRoute("modules/swade-tools/");
-  const moduleBase = game.modules.get("swade-better-effects")?.active
-    ? await (await import("../../swade-better-effects/scripts/module-imports.mjs")).moduleScriptBase("swade-tools")
-    : new URL(path, window.location.href);
-  const base = new URL("scripts/class/", moduleBase);
+  const base = new URL("scripts/class/", await moduleScriptBase("swade-tools"));
   const [{default: Char}, {default: RollControl}] = await Promise.all([
     import(new URL("Char.js", base).href), import(new URL("RollControl.js", base).href)
   ]);
