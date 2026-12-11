@@ -44,6 +44,7 @@ export async function loadItemCatalog(kind, {world, conditions, active, onError}
   const effects = game.modules.get(EFFECTS)?.api;
   const tiers = kind === "gear" ? game.modules.get("swade-better-money")?.api?.purchaseEconomy?.().tiers ?? [] : [];
   const context = {tiers, bulkValue: game.modules.get("swade-grid-inventory")?.api?.bulkValue,
+    reachFromFlags: game.modules.get("swade-better-combat")?.api?.reachFromFlags,
     weightUnit: kind === "gear" ? game.settings.get("swade", "weightUnit") : undefined, normalizeFlags: effects?.normalizeFlags};
   const add = (source, sourceName, record, uuid, origin) => {
     const facets = itemFacets(record, kind, context);

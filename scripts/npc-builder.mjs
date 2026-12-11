@@ -698,8 +698,8 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       if (path === "role") return this.selectArchetype(next);
       if (path === "rank") await this.syncLoadout();
       if (path === "focus") this.draft.focus = value.trim() || this.archetype.focus;
-      if (["rank", "role", "focus", "core", "mode", "size", "wildcard", sbsI18n("swade-better-setting.UI.signatureEntry_2a9b25492e"), "trait"].includes(path)) this.applyPreset();
-      if (["rank", "role", "focus", "mode", "core", "wildcard", "size", sbsI18n("swade-better-setting.UI.signatureEntry_2a9b25492e"), sbsI18n("swade-better-setting.UI.signatureRof_39f79eba79"), "trait", "damage", sbsI18n("swade-better-setting.UI.attackName_946792a692")].includes(path)) return this.renderDraft();
+      if (["rank", "role", "focus", "core", "mode", "size", "wildcard", "signatureEntry", "trait"].includes(path)) this.applyPreset();
+      if (["rank", "role", "focus", "mode", "core", "wildcard", "size", "signatureEntry", "signatureRof", "trait", "damage", "attackName"].includes(path)) return this.renderDraft();
     } else return;
     if (!["name", "tags"].includes(path)) return this.renderRating();
   }
@@ -733,7 +733,7 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async changeAttackOption(input, key, path) {
     const {shared, weapon, ranged} = this.draft.signatureOptions;
-    const rangedField = ["shots", sbsI18n("swade-better-setting.UI.currentShots_41d83e78e1"), "ammo", sbsI18n("swade-better-setting.UI.reloadType_068c482a72"), sbsI18n("swade-better-setting.UI.ppReloadCost_43dd017bcc")].includes(path);
+    const rangedField = ["shots", "currentShots", "ammo", "reloadType", "ppReloadCost"].includes(path);
     const sharedField = /^(bonusDamage|actions\.|templates\.)/.test(path);
     const system = key === SIGNATURE ? (sharedField ? shared : rangedField ? ranged : weapon)
       : this.features.find(item => item._id === key)?.system;
@@ -749,7 +749,8 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
     if (path === "shots" || path === "currentShots") setMagazineField(system, path, value);
     else foundry.utils.setProperty(system, path, value);
     if (numeric) input.value = foundry.utils.getProperty(system, path);
-    return this.render({parts: path === "shots" || path === "reloadType" ? ["build"] : ["identity"]});
+    if (path === "shots" || path === "reloadType") return this.render({parts: ["identity", "build"]});
+    return this.renderRating();
   }
 
   async addCasting() {

@@ -32,7 +32,7 @@
 
 /* Opted-in applications and panels receive this palette. Chat uses its native theme. */
 :is(
-  body.sbs-white-swade :is(.sbs-standard-swade-sheet, .sbs-party-sheet, .sbs-party-dialog, .bmv-dialog, .bmv-application, .application.swade.roll-dialog, .better-combat-ammo-window, .better-combat-ammunition-sheet, .better-combat-weapon-sfx, .swade-hud-weapon-dialog, #context-menu.sgi-menu),
+  body.sbs-white-swade :is(.sbs-standard-swade-sheet, .sbs-party-sheet, .sbs-party-dialog, .bmv-dialog, .bmv-application, .application.swade.roll-dialog, .better-combat-ammo-window, .better-combat-ammunition-sheet, .better-combat-weapon-sfx, .sse-editor, .swade-hud-weapon-dialog, #context-menu.sgi-menu),
   body.sbs-white-setting :is(
     .sbs-picker:not(.sbs-power-picker, .sbt-catalog-dialog, .sbp-dialog, .sbe-app),
     .sbs-compendium-dialog:not(.sbt-library-dialog),

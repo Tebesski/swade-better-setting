@@ -3,6 +3,7 @@ import {ATTRIBUTES, MIN_CR, RANKS, advancementStrength, bounded, combatContribut
 import {MODULE_ID, normalizeName, slug} from "./skills.mjs";
 import {BETTER_POWERS, compileCasting} from "./npc-casting.mjs";
 import {tokenFootprint} from "./npc-size.mjs";
+import {strengthShortfall} from "./minimum-strength.mjs";
 
 export const EFFECTS = "swade-better-effects";
 export const NPC_FLAG = `flags.${MODULE_ID}.npc`;
@@ -133,11 +134,14 @@ export function traitAttribute(name, aliases = true) {
 }
 
 export function findAttackTrait(actor, name, aliases = true) {
+  const key = normalizeName(name);
+  if (!key) return undefined;
   const attr = traitAttribute(name, aliases);
   if (attr) return actor.system.attributes[attr];
-  const key = normalizeName(name);
   const swid = slug(name);
-  return actor.itemTypes.skill.find(item => normalizeName(item.name) === key || item.system.swid === swid)?.system;
+  const skills = actor.itemTypes.skill;
+  return (skills.find(item => item.name === name) ?? skills.find(item => item.system.swid === swid)
+    ?? (aliases ? skills.find(item => normalizeName(item.name) === key) : undefined))?.system;
 }
 
 const activeValues = mods => (mods ?? []).filter(mod => !mod.ignore).map(mod => mod.value);
@@ -193,9 +197,13 @@ export function actorCombatProfile(actor) {
     }
     return result;
   };
-  const attackModifiers = Object.fromEntries(["melee", "ranged"].map(mode => [mode, sumFlat([
-    ...activeValues(global.targetAttack), ...activeValues(mode === "melee" ? global.targetAttackMelee : global.targetAttackRanged)
-  ])]));
+  const edges = actor.itemTypes.edge ?? [];
+  const edgeIds = new Set(edges.map(edge => edge.system.swid));
+  const shieldCover = Math.max(0, ...(actor.itemTypes.shield ?? []).filter(item => item.isReadied).map(item => Math.abs(item.system.cover ?? 0)));
+  const rangedCover = Math.max(shieldCover, edgeIds.has("dodge") ? 2 : 0);
+  const commonDefense = sumFlat(activeValues(global.targetAttack)) - Number(edgeIds.has("combat-acrobat") && !sys.encumbered);
+  const attackModifiers = {melee: commonDefense + sumFlat(activeValues(global.targetAttackMelee)),
+    ranged: commonDefense + sumFlat(activeValues(global.targetAttackRanged)) - rangedCover, power: commonDefense};
   // Incoming roll-data references belong to the attacker, so only use literal target modifiers.
   const damageModifier = addDamageMods({dice: [], flat: 0}, activeValues(global.targetDamage), sbsI18n("swade-better-setting.UI.Incomingdamage_2ba01b79a5"), parseDamage);
   const addAttack = ({name, mode, traitName, damage, ap, traitMods = [], damageMods = [], raiseDice, options, resource}) => {
@@ -214,8 +222,7 @@ export function actorCombatProfile(actor) {
   const items = [...actor.itemTypes.weapon.filter(item => item.isReadied), ...actor.itemTypes.power];
   const effectsAPI = game.modules.get(EFFECTS)?.api;
   const powersAPI = game.modules.get(BETTER_POWERS)?.api;
-  const edges = actor.itemTypes.edge ?? [];
-  const frenzy = edges.some(edge => ["frenzy", "improved-frenzy"].includes(edge.system.swid));
+  const frenzy = edgeIds.has("frenzy") || edgeIds.has("improved-frenzy");
   const tacticalEdges = edges.filter(edge => outsideBenchmark.has(edge.system.swid)).map(edge => edge.name);
   if (tacticalEdges.length) warnings.push(sbsI18n("swade-better-setting.CR.TacticalEdges", {names: tacticalEdges.join(", ")}));
   const actorRules = effectsAPI?.collectRules?.(actor)?.length ?? 0;
@@ -256,13 +263,33 @@ export function actorCombatProfile(actor) {
         resource = {key: `pp:${key}`, capacity, cost};
       }
     } else mods.push(...activeValues(melee ? global.attackMelee : global.attackRanged));
+    let damage = system.damage;
+    const shortfall = item.type === "weapon" && strengthShortfall(sys.attributes.strength, system.minStr);
+    if (shortfall) {
+      const thrown = mode === "ranged" && resolveTrait(trait)?.swid === "athletics";
+      if (!melee && !thrown) mods.push(-shortfall);
+      else {
+        // Cap the weapon die in an ordinary Str + weapon die formula. Keep the
+        // actual Strength term, flat modifiers and any separate damage riders.
+        const weaponDie = /^(@(?:str|attribute\.strength)\s*\+\s*1?d)(\d+)(x?(?:\s*[+-]\s*\d+)?\s*)$/i;
+        const strength = sys.attributes.strength;
+        const limit = Math.min(12, strength.die.sides + 2 * Math.max(0, strength.encumbranceSteps ?? 0));
+        if (weaponDie.test(damage.trim())) damage = damage.trim().replace(weaponDie,
+          (_, prefix, sides, suffix) => prefix + Math.min(Number(sides), limit) + (limit === 1 ? suffix.replace(/^x/i, "") : suffix));
+        else warnings.push(sbsI18n("swade-better-setting.CR.MinimumStrengthReview", {name: item.name}));
+      }
+    }
+    if (mode === "ranged" && (system.shots > 0 || system.reloadType && system.reloadType !== "none")) {
+      warnings.push(sbsI18n("swade-better-setting.CR.AmmunitionReview", {name: item.name}));
+    }
     const raiseDice = Array.from({length: bounded(system.bonusDamageDice ?? 1, 0, 12)}, () => bounded(system.bonusDamageDie || 6, 2, 100));
     const ap = (Number(system.ap) || 0) + sumFlat(activeValues(global.ap));
-    addAttack({name: item.name, mode, traitName: trait, damage: system.damage, ap, traitMods: mods,
+    addAttack({name: item.name, mode, traitName: trait, damage, ap, traitMods: mods,
       damageMods: [system.actions?.dmgMod, ...activeValues(global.damage)], raiseDice,
-      options: {shots: fightingPool ? 2 : rangedShots, recoil: rangedShots > 1, heavyWeapon: !!system.isHeavyWeapon}, resource});
+      options: {shots: fightingPool ? 2 : rangedShots, recoil: rangedShots > 1 && !edgeIds.has("rock-and-roll"),
+        rangedPower: mode === "power" && system.swid === "bolt", heavyWeapon: !!system.isHeavyWeapon}, resource});
   }
-  if (!attacks.length && (actor.type === "character" || actor.itemTypes.skill.some(item => item.system.swid === "fighting"))) {
+  if (!attacks.some(attack => !attack.resource) && (actor.type === "character" || actor.itemTypes.skill.some(item => item.system.swid === "fighting"))) {
     addAttack({name: sbsI18n("swade-better-setting.UI.Unarmed_de8d2be353"), mode: "melee", traitName: sbsI18n("swade-better-setting.UI.Fighting_21e2e5c54b"), damage: "@str", ap: sumFlat(activeValues(global.ap)),
       traitMods: [...activeValues(global.attack), ...activeValues(global.attackMelee)], damageMods: activeValues(global.damage),
       options: {shots: frenzy ? 2 : 1}});

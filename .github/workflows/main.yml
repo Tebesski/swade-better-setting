@@ -117,6 +117,8 @@ jobs:
                 `# The files that will be included.` \
                 module.json                          \
                 README.md                            \
+                tools/authoring/                     \
+                tools/setting-authoring.mjs          \
                 scripts/                             \
                 lang/                                \
                 styles/                              \

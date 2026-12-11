@@ -5,7 +5,6 @@ const observers = new Map();
 const rootObservers = new WeakMap();
 const wiredRoots = new WeakSet();
 const descriptions = new WeakMap();
-
 function resolveItem(uuid) {
   if (!uuid) return;
   try { return foundry.utils.fromUuidSync(uuid); }
@@ -65,9 +64,11 @@ function layout(message, root) {
     header.classList.add("sbs-has-avatar");
     header.prepend(portrait);
   }
+  const combat = message.flags?.["swade-better-combat"];
   const itemUuid = message.flags?.["swade-hud"]?.powerCast?.itemUuid
     ?? message.flags?.["swade-better-powers"]?.powerCast?.itemUuid
     ?? message.flags?.["swade-better-effects"]?.context?.itemUuid
+    ?? combat?.attack?.itemUuid ?? combat?.damage?.itemUuid
     ?? content.querySelector("[data-item-uuid]")?.dataset.itemUuid;
   const item = resolveItem(itemUuid) ?? actor?.items.get(message.flags?.["swade-tools"]?.itemroll);
   const context = message.flags?.["swade-better-effects"]?.context ?? {};
@@ -85,7 +86,7 @@ function layout(message, root) {
     });
     if (flavor && !flavor.textContent.trim() && !flavor.children.length) flavor.remove();
   }
-  let rows = content.querySelector(".sbe-target-responses");
+  let rows = content.querySelector(".sbe-target-responses:not(.sbt-evasion-rows)");
   if (!usesTargetRows({item, context})) { rows?.remove(); rows = null; }
   root.classList.toggle("sbs-has-target-rows", !!rows);
   const card = content.querySelector(".swade-hud-power-cast") ?? content;
@@ -117,7 +118,13 @@ function layout(message, root) {
     let meta = content.querySelector(".sbs-chat-stats");
     if (!meta) {
       meta = root.ownerDocument.createElement("div"); meta.className = "sbs-chat-stats";
-      for (const [label, value] of [[sbsI18n("swade-better-setting.UI.Range_5de74a81b1"), item.system.range], [sbsI18n("swade-better-setting.UI.Duration_4fc52a3c4c"), item.type === "power" ? item.system.duration : null]]) {
+      const melee = item.type === "weapon" && (combat?.attack?.kind ?? (item.system.isMelee && !item.system.isRanged ? "melee" : null)) === "melee";
+      const reach = combat?.attack?.meleeReach ?? combat?.damage?.meleeReach
+        ?? (melee ? game.modules.get("swade-better-combat")?.api?.weaponMeleeReach?.(item, combat?.attack?.action) : null);
+      const range = reach == null
+        ? [sbsI18n("swade-better-setting.UI.Range_5de74a81b1"), item.system.range]
+        : [game.i18n.localize("SWADE.Reach"), `${reach}″`];
+      for (const [label, value] of [range, [sbsI18n("swade-better-setting.UI.Duration_4fc52a3c4c"), item.type === "power" ? item.system.duration : null]]) {
         if (!value) continue;
         const field = root.ownerDocument.createElement("span"), title = root.ownerDocument.createElement("strong");
         title.textContent = label + " "; field.append(title, String(value)); meta.append(field);
@@ -221,17 +228,25 @@ export function installChatLayout() {
     rootObservers.set(root, binding);
     binding.ref = new WeakRef(binding);
     copies.add(binding.ref); observers.set(message.id, copies);
-    if (!wiredRoots.has(root)) root.addEventListener("click", event => {
-      const portrait = event.target.closest(".sbe-target-row .sbe-target-portrait");
-      if (!portrait) return;
-      event.preventDefault(); event.stopImmediatePropagation();
-      const token = foundry.utils.fromUuidSync(portrait.closest(".sbe-target-row").dataset.tokenUuid);
-      if (!canvas.ready || token?.parent.id !== canvas.scene.id || !token.object?.visible) return ui.notifications.warn(sbsI18n("swade-better-setting.UI.Thistargetisnotvisibleon_0a78971b2e"));
-      const {x, y} = token.object.center;
-      void canvas.animatePan({x, y});
-      void canvas.ping({x, y}, {pull: false, style: CONFIG.Canvas.pings.types.PULSE});
-    }, {capture: true});
-    wiredRoots.add(root);
+    if (!wiredRoots.has(root)) {
+      root.addEventListener("click", event => {
+        // SWADE binds its own height animation directly to the roll modifier
+        // summary. Let the browser toggle details so only our CSS animates it.
+        const summary = event.target.closest(".sbs-roll-modifier-accordion > summary");
+        if (summary && !event.target.closest("a, button, input, select, textarea")) event.stopPropagation();
+      }, {capture: true});
+      root.addEventListener("click", event => {
+        const portrait = event.target.closest(".sbe-target-row .sbe-target-portrait");
+        if (!portrait) return;
+        event.preventDefault(); event.stopImmediatePropagation();
+        const token = foundry.utils.fromUuidSync(portrait.closest(".sbe-target-row").dataset.tokenUuid);
+        if (!canvas.ready || token?.parent.id !== canvas.scene.id || !token.object?.visible) return ui.notifications.warn(sbsI18n("swade-better-setting.UI.Thistargetisnotvisibleon_0a78971b2e"));
+        const {x, y} = token.object.center;
+        void canvas.animatePan({x, y});
+        void canvas.ping({x, y}, {pull: false, style: CONFIG.Canvas.pings.types.PULSE});
+      }, {capture: true});
+      wiredRoots.add(root);
+    }
     // History cards are initially detached while Foundry builds the batch.
     // Do not disconnect them based on isConnected: later hooks still enrich them.
     // Weak references let discarded cards and their observers be collected.

@@ -65,11 +65,11 @@
     {{#each groups as |group|}}
       <section class="sbs-bestiary-facet" aria-label="{{group.label}}">
         <strong>{{group.label}}</strong>
-        {{#if group.suggest}}
+        {{#if group.textInput}}
           <div class="sbs-bestiary-suggest">
-            <input type="text" data-facet-input="{{group.key}}" list="{{@root.partId}}-suggest-{{group.key}}"
+            <input type="text" data-facet-input="{{group.key}}" {{#if group.suggest}}list="{{@root.partId}}-suggest-{{group.key}}"{{/if}}
               placeholder="{{localize "swade-better-setting.UI.Typetosearch_1e825b4f95"}}" aria-label="{{group.label}} input" autocomplete="off" {{disabled @root.loading}}>
-            <datalist id="{{@root.partId}}-suggest-{{group.key}}"></datalist>
+            {{#if group.suggest}}<datalist id="{{@root.partId}}-suggest-{{group.key}}"></datalist>{{/if}}
             <button type="button" class="icon fa-solid fa-list" data-action="filter" data-group="{{group.key}}"
               aria-label="Select {{group.label}}" data-tooltip="Select {{group.label}}" {{disabled @root.loading}}></button>
           </div>

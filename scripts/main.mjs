@@ -19,8 +19,11 @@ import {installActorItemBrowsers} from "./actor-item-browsers.mjs";
 import {installActorTokenDrops} from "./token-drops.mjs";
 import {installChatLayout} from "./chat-layout.mjs";
 import {encumbranceFromEffect, installEncumbrance, registerEncumbranceSettings} from "./encumbrance.mjs";
+import {installBruiseRecovery, recordBruise, trackedBruises, treatBruises} from "./bumps-and-bruises.mjs";
 import {ROLE_PROFILES} from "./npc-data.mjs";
 import {registerNPCPresets} from "./npc-presets.mjs";
+import {fantasyCastingEntry, fantasyEvasion, fantasyGangUpRelief, fantasyItemActions, fantasyMissileParry, fantasyParry, fantasyPower, fantasyPowerModifiers, fantasyRangeRelief, fantasyTemplateAutomation, fantasyVision,
+  registerFantasyCompanion} from "./fantasy-companion.mjs";
 import {addonAPI, applyLibraryModifier, getGlobalModifiers, hasModifierDrag, openModifierLibrary, readModifierDrag,
   resolveCompendiumName, saveModifierToLibrary, writeModifierDrag} from "./modifier-library.mjs";
 
@@ -51,10 +54,16 @@ Hooks.once("init", () => {
   if (game.system.id === "swade") {
     registerPartyVaults();
     registerPartyShortcut();
+    registerFantasyCompanion();
   }
   registerThemes();
   registerEncumbranceSettings();
   registerNPCPresets(ROLE_PROFILES);
+  game.settings.register(MODULE_ID, "fastHealing", {
+    name: "swade-better-setting.CoreRules.FastHealing",
+    hint: "swade-better-setting.CoreRules.FastHealingHint",
+    scope: "world", config: true, type: Boolean, default: false
+  });
   game.settings.register(MODULE_ID, "compactSceneControls", {
     name: "swade-better-setting.UI.CompactSceneControls",
     hint: "swade-better-setting.UI.CompactSceneControlsHint",
@@ -85,6 +94,7 @@ Hooks.once("setup", () => {
   installChatLayout();
   initializeDraftSheet();
   installEncumbrance();
+  installBruiseRecovery();
   installCoreSkills();
   installSheetHooks(openCompendium);
   installActorItemBrowsers();
@@ -93,7 +103,8 @@ Hooks.once("setup", () => {
   installNPCTools();
   game.modules.get(MODULE_ID).api = {openCompendium, openLibrary, openActorSkills, createSkill, openBestiary, openNPCBuilder,
     openModifierLibrary, saveModifierToLibrary, getGlobalModifiers, applyLibraryModifier, resolveCompendiumName, libraryActions,
-    hasModifierDrag, readModifierDrag, writeModifierDrag, encumbranceFromEffect,
+    hasModifierDrag, readModifierDrag, writeModifierDrag, encumbranceFromEffect, recordBruise, trackedBruises, treatBruises,
+    fantasyCastingEntry, fantasyEvasion, fantasyGangUpRelief, fantasyItemActions, fantasyMissileParry, fantasyParry, fantasyPower, fantasyPowerModifiers, fantasyRangeRelief, fantasyTemplateAutomation, fantasyVision,
     withAdvancedTargeting: (options, execute) => {
       const targeting = game.modules.get("swade-better-combat")?.api?.withAdvancedTargeting;
       return targeting ? targeting(options, execute) : execute();

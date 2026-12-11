@@ -122,7 +122,7 @@ function showEncounterForecast({combat, party, enemies, ratings, panel, budget, 
     const low = (trials - wins - unresolved) / trials, high = (trials - wins) / trials;
     if (threatLabel(low) !== threatLabel(high)) return display(sbsI18n("swade-better-setting.CR.Inconclusive"), null, null);
     const threat = (low + high) / 2;
-    display(threatLabel(threat), threat, hasUnmodeledSupport ? null : 1 - threat);
+    display(threatLabel(threat), threat, hasUnmodeledSupport || unresolved ? null : wins / trials);
   });
 }
 
@@ -259,6 +259,22 @@ export function installNPCTools() {
     controls.push({label: sbsI18n("swade-better-setting.CR.EditContribution"), icon: "fa-solid fa-scale-balanced",
       onClick: () => editContribution(app.actor).catch(error => ui.notifications.error(error.message))});
   });
+  let ratings = new WeakMap();
+  let refreshFrame = null;
+  const pendingTrackers = new Map();
+  const refresh = (app, root) => {
+    if (app) pendingTrackers.set(app, root);
+    else for (const app of [ui.combat, ui.combat?.popout]) {
+      if (app?.element?.isConnected) pendingTrackers.set(app, app.element);
+    }
+    if (refreshFrame !== null || !pendingTrackers.size) return;
+    refreshFrame = requestAnimationFrame(() => {
+      refreshFrame = null;
+      const views = [...pendingTrackers];
+      pendingTrackers.clear();
+      for (const [app, root] of views) if (root.isConnected) refreshThreat(app, root, ratings);
+    });
+  };
   Hooks.on("renderCombatTracker", (app, root) => {
     // SWADE's turn template still references the legacy Foundry keys.
     for (const [legacy, inactive, active] of [
@@ -274,37 +290,29 @@ export function installNPCTools() {
         if (button.getAttribute("aria-label") === legacy) button.setAttribute("aria-label", label);
       }
     }
-    refreshThreat(app, root);
+    if (game.user.isGM) refresh(app, root);
+    else refreshThreat(app, root);
   });
   Hooks.on("deleteCombat", cancelEncounterForecast);
-  const refreshTrackers = () => {
-    // Share only within this refresh so changes to actors and effects are picked up.
-    const ratings = new Map();
-    for (const app of [ui.combat, ui.combat?.popout]) {
-      if (app?.element?.isConnected) refreshThreat(app, app.element, ratings);
-    }
-  };
   Hooks.on("updateUser", (user, changes) => {
-    if (user.id === game.user.id && Object.hasOwn(changes, "role")) refreshTrackers();
+    if (user.id !== game.user.id || !Object.hasOwn(changes, "role")) return;
+    ratings = new WeakMap();
+    refresh();
   });
-  let refreshFrame = null;
-  const refresh = () => {
-    if (!game.user.isGM || refreshFrame !== null) return;
-    refreshFrame = requestAnimationFrame(() => {
-      refreshFrame = null;
-      refreshTrackers();
-    });
-  };
   const isTracked = (matches) => game.user.isGM && [ui.combat, ui.combat?.popout].some(app =>
     app?.element?.isConnected && app.viewed?.type !== "dramaticTask" && app.viewed?.combatants.some(matches));
   const actorChanged = actor => {
-    if (!actor || actor.pack) return;
+    if (!game.user.isGM || !actor || actor.pack) return;
+    ratings.delete(actor);
     // Changes to the base Actor can also affect its unlinked tokens.
-    if (isTracked(combatant => {
-      const token = combatant.token;
-      if (!token) return combatant.actor === actor;
-      return actor.isToken ? token === actor.token : token.actorId === actor.id;
-    })) refresh();
+    if (!actor.isToken && game.combats) for (const combat of game.combats) {
+      for (const combatant of combat.combatants) {
+        const synthetic = combatant.actor;
+        if (combatant.token?.actorId === actor.id && synthetic !== actor) ratings.delete(synthetic);
+      }
+    }
+    if (isTracked(combatant => combatant.actor === actor
+      || !actor.isToken && combatant.token?.actorId === actor.id)) refresh();
   };
   Hooks.on("updateActor", actorChanged);
   for (const hook of ["createItem", "updateItem", "deleteItem", "createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
@@ -312,11 +320,18 @@ export function installNPCTools() {
   }
   Hooks.on("updateToken", (token, changes) => {
     // Moving a token does not change the forecast's reachable-target model.
-    if (Object.keys(changes).every(key => ["_id", "x", "y", "rotation"].includes(key))) return;
+    if (!["delta", "disposition", "actorId", "actorLink"].some(key => Object.hasOwn(changes, key))) return;
+    if (token.actor) ratings.delete(token.actor);
     if (isTracked(combatant => combatant.token === token)) refresh();
   });
-  Hooks.on("updateCombatant", combatant => {
+  Hooks.on("updateCombatant", (combatant, changes) => {
+    if (!["defeated", "group", "groupId", "actorId", "tokenId", "sceneId"].some(key => Object.hasOwn(changes, key))) return;
     if (isTracked(entry => entry === combatant)) refresh();
+  });
+  Hooks.on("updateSetting", setting => {
+    if (!["swade", MODULE_ID, "swade-better-combat", "swade-better-effects", "swade-better-powers"].includes(setting.key?.split(".")[0])) return;
+    ratings = new WeakMap();
+    if (game.user.isGM) refresh();
   });
   Hooks.on("preUpdateActor", (actor, changes) => {
     if (actor.type !== "npc" || !actor.getFlag(MODULE_ID, "npc")?.rank) return;

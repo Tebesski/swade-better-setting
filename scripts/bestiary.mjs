@@ -16,7 +16,7 @@ const GROUPS = [
   ["ability", sbsI18n("swade-better-setting.UI.Specialabilities_75ba244384"), "fa-star"], ["action", sbsI18n("swade-better-setting.UI.Actions_ff8059dc67"), "fa-hand-fist"],
   ["stat", sbsI18n("swade-better-setting.UI.Additionalstats_7bf73c74b0"), "fa-chart-simple"], ["effect", sbsI18n("swade-better-setting.UI.Effects_358511c8c0"), "fa-wand-sparkles"]
 ];
-const SUGGEST = new Set(["flag", "skill", "edge", "hindrance"]);
+const SUGGEST = new Set(["skill", "edge", "hindrance"]);
 const WILDCARDS = [{key: "wildcard", get name() { return sbsI18n("swade-better-setting.UI.WildCards_ef67c449b8"); }}, {key: "extra", get name() { return sbsI18n("swade-better-setting.UI.Extras_3038523738"); }}];
 const WOUNDS = {0: "0", 1: "1", 2: "2", 3: "3+"};
 const rankChoices = () => [...RANKS, sbsI18n("swade-better-setting.UI.Unrated_c29bb93b18")].map(rank => ({key: rank, name: rank}));
@@ -185,6 +185,8 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   fillSuggestions(input) {
+    const list = input.list;
+    if (!list) return;
     const group = input.dataset.facetInput;
     const query = facetKey(group, input.value);
     const selected = this.filters.get(group);
@@ -192,7 +194,7 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     const matches = [...choices].filter(choice => !selected?.has(choice.key) && choice.key.includes(query))
       .sort((a, b) => Number(b.key.startsWith(query)) - Number(a.key.startsWith(query)) || byName(a, b))
       .slice(0, 15);
-    input.list?.replaceChildren(...matches.map(choice => new Option(choice.name, choice.name)));
+    list.replaceChildren(...matches.map(choice => new Option(choice.name, choice.name)));
   }
 
   loadSuggestions() {
@@ -293,7 +295,7 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     const context = await super._prepareContext(options);
     const groups = GROUPS.map(([key, label, icon]) => {
       const selected = this.filters.get(key) ?? new Map();
-      return {key, label, icon, suggest: SUGGEST.has(key), count: selected.size,
+      return {key, label, icon, textInput: key === "flag" || SUGGEST.has(key), suggest: SUGGEST.has(key), count: selected.size,
         selected: [...selected].map(([key, name]) => ({key, name})), matchAny: this.anyGroups.has(key)};
     });
     const checked = (choices, type) => choices.map(choice => ({...choice, checked: this.filters.get(type)?.has(choice.key)}));
@@ -392,7 +394,7 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     this.worldRefreshTimer = setTimeout(() => {
       this.worldRefreshTimer = undefined;
       if (this.loading || !this.element?.isConnected) return;
-      if (this.parts.filters?.querySelector("[data-facet-input]:focus")) this.loadSuggestions();
+      if (this.parts.filters?.querySelector("[data-facet-input][list]:focus")) this.loadSuggestions();
       void this.render({parts: ["results"]}).catch(report);
     }, 80);
   }
@@ -446,11 +448,11 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
       filterSources();
       for (const input of filters.querySelectorAll("[data-facet-input]")) this.fillSuggestions(input);
       filters.addEventListener("focusin", event => {
-        if (event.target.matches("[data-facet-input]")) this.loadSuggestions();
+        if (event.target.matches("[data-facet-input][list]")) this.loadSuggestions();
       });
       filters.addEventListener("input", event => {
         const input = event.target;
-        if (input.matches("[data-facet-input]")) {
+        if (input.matches("[data-facet-input][list]")) {
           this.loadSuggestions();
           this.fillSuggestions(input);
           if (event.inputType === "insertReplacementText") this.submitSuggestion(input, false);
@@ -499,7 +501,7 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
           return;
         }
         if (input.matches("[data-facet-input]")) {
-          this.submitSuggestion(input, false);
+          if (input.list) this.submitSuggestion(input, false);
           return;
         }
         if (input.matches("[data-wildcard]")) this.wildcard = input.checked ? input.dataset.wildcard : null;

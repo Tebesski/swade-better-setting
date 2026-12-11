@@ -258,8 +258,17 @@
   padding: 4px 6px; border: 1px solid var(--party-line); background: var(--party-panel);
 }
 .sbs-party-currency-strip { border-radius: 4px 4px 0 0; }
+.sbs-party-currency-strip > * { min-inline-size: 0; max-inline-size: 100%; overflow-wrap: anywhere; }
 .sbs-party-currency-strip input { width: 10ch; height: 24px; margin-inline-start: auto; }
-.sbs-party-stock-actions { display: flex; gap: 3px; margin-inline-start: auto; }
+.sbs-party-stock-actions {
+  display: flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: end; gap: 3px;
+  margin-inline-start: auto;
+}
+.sbs-party-sheet .sbs-party-stock-actions > button.icon {
+  box-sizing: border-box; flex: 0 0 28px;
+  inline-size: 28px; min-inline-size: 0; max-inline-size: 100%;
+  min-block-size: 0; block-size: 26px; margin: 0; padding: 0;
+}
 .sbs-party-shared-summary { justify-content: space-between; border-top: 0; background: var(--party-fill); }
 .sbs-party-stock-search { display: flex; gap: 5px; align-items: center; margin: 5px 0; }
 .sbs-party-stock-search input { height: 26px; }
@@ -276,7 +285,7 @@
 .sbs-party-stash-group summary strong::before { content: "▸"; margin-inline-end: 5px; }
 .sbs-party-stash-group[open] summary strong::before { content: "▾"; }
 .sbs-party-stash-group :is(.hint, .sbs-party-stash-row) { padding: 2px 5px; border-bottom: 1px solid var(--party-line); }
-.sbs-party-sheet :is(.sbs-party-stash-group, .sbs-party-wallet, .sbs-party-stock-actions) button.icon { min-height: 0; width: 23px; height: 23px; padding: 0; }
+.sbs-party-sheet :is(.sbs-party-stash-group, .sbs-party-wallet) button.icon { min-height: 0; width: 23px; height: 23px; padding: 0; }
 .sbs-party-sheet .sbs-party-stash-row > .sbs-party-link {
   display: flex; justify-content: flex-start; align-items: center; gap: 6px; width: 100%; min-width: 0;
 }
@@ -285,8 +294,11 @@
 .sbs-white-swade .sbs-party-sheet .sbs-party-stash-row img { background: var(--sbs-icon-backing); border-radius: 3px; }
 .sbs-party-sheet [hidden] { display: none !important; }
 .sbs-party-portrait-tooltip .sbs-party-portrait-preview { display: block; width: min(230px, 34vw); max-height: 280px; object-fit: contain; }
-.sbs-party-stash-controls { display: grid; gap: 5px; align-content: start; }
-.sbs-party-sheet .sbs-party-stash-controls > button { width: 100%; min-height: 26px; height: auto; }
+.sbs-party-stash-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; align-content: start; }
+.sbs-party-sheet .sbs-party-stash-controls > button {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 26px; height: auto; margin: 0;
+  white-space: normal; overflow-wrap: anywhere;
+}
 @container (min-width: 491px) {
   .sbs-party-sheet .sbs-party-stash-layout.has-stash-controls {
     grid-template-columns: clamp(120px, 18cqi, 200px) minmax(0, 1fr) clamp(120px, 18cqi, 200px);
@@ -338,7 +350,10 @@
 .sbs-party-dialog .sbs-party-deposit :is(input, select) { width: 100%; }
 .sbs-party-grid-layout .sgi-grid { grid-area: 1 / 1 / span var(--sgi-rows) / span var(--sgi-columns); }
 .sbs-party-grid-layout .sgi-grid:not(.sgi-pattern-grid)::before { background: var(--party-fill); }
-.sbs-white-swade .sbs-party-sheet .sbs-party-grid-layout .sgi-item-grid:has(.sgi-item-art[src^="icons/svg/"]) {
+.sbs-party-sheet .sbs-party-grid-layout .sgi-grid .sgi-item-grid {
+  background: transparent; box-shadow: none;
+}
+.sbs-white-swade .sbs-party-sheet .sbs-party-grid-layout .sgi-grid .sgi-item-grid:has(.sgi-item-art[src^="icons/svg/"]) {
   background: var(--sbs-icon-backing, #817264);
 }
 .sbs-party-grid-layout .sgi-item-list { margin-block: 0; }

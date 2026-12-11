@@ -119,7 +119,7 @@ export function damageOutcomes({dice, flat}, toughness, maxWounds) {
 }
 
 export function attackTrait(attack, target, penalty) {
-  const defense = target.attackModifiers?.[attack.mode] ?? 0;
+  const defense = target.attackModifiers?.[attack.rangedPower ? "ranged" : attack.mode] ?? 0;
   return {...attack.trait, modifier: (attack.trait.modifier ?? 0) + penalty + target.scale - attack.scale + defense};
 }
 
@@ -282,56 +282,86 @@ export function attackRating(attack, target, penalty = 0, woundCap = 0) {
     raise: volleys.reduce((p, row) => p + (row.raises ? row.chance : 0), 0)};
 }
 
-function turnOptions(profile, opponent, woundCap) {
-  const pools = new Map();
-  for (const attack of profile.attacks) {
-    if (attack.resource) pools.set(attack.resource.key, attack.resource.capacity);
-  }
-  const indices = new Map([...pools.keys()].map((key, i) => [key, i]));
-  const initial = [...pools.values()].join(",");
-  const cache = new Map();
-  const ratings = new Map();
-
-  function get(wounds, budget) {
-    const key = `${wounds}/${budget}`;
-    if (cache.has(key)) return cache.get(key);
-    const remaining = budget ? budget.split(",").map(Number) : [];
-    let best = {pressure: 0, hit: 0, cost: 0, pool: undefined};
-    for (const [i, attack] of profile.attacks.entries()) {
-      const pool = indices.get(attack.resource?.key);
-      const cost = attack.resource?.cost ?? 0;
-      if (pool !== undefined && remaining[pool] < cost) continue;
-      const ratingKey = `${i}/${wounds}`;
-      if (!ratings.has(ratingKey)) {
-        const penalty = -woundPenalty(profile, wounds);
+// The benchmark opponent keeps attacking throughout the four exchanges. Its damage
+// transitions are independent of which power the NPC buys on its own turn.
+function benchmarkOutput(profile, opponent, woundCap, initialState, afterRound, woundsOf, turnsAtWounds) {
+  const pools = [...new Map(profile.attacks.filter(a => a.resource).map(a => [a.resource.key, a.resource.capacity])).entries()];
+  const poolIndex = new Map(pools.map(([key], i) => [key, i]));
+  const maxCosts = pools.map(() => 0);
+  const moves = profile.attacks.map(attack => {
+    const pool = poolIndex.get(attack.resource?.key);
+    const cost = attack.resource?.cost ?? 0;
+    if (pool !== undefined) maxCosts[pool] = Math.max(maxCosts[pool], cost);
+    return {attack, pool, cost};
+  });
+  const byWounds = new Map();
+  function options(wounds) {
+    if (!byWounds.has(wounds)) {
+      const penalty = -woundPenalty(profile, wounds);
+      const ratings = moves.map(({attack, pool, cost}) => {
         let rating = attackRating(attack, opponent, penalty, woundCap);
         if (attack.shots > 1) {
           const single = attackRating({...attack, shots: 1}, opponent, penalty, woundCap);
           if (single.pressure > rating.pressure) rating = single;
         }
-        ratings.set(ratingKey, rating);
-      }
-      const {pressure, hit, activation} = ratings.get(ratingKey);
-      if (pressure > best.pressure || (pressure === best.pressure && cost < best.cost)) best = {pressure, hit, activation, cost, pool};
+        return {pressure: rating.pressure, activation: rating.activation ?? rating.hit, pool, cost};
+      });
+      byWounds.set(wounds, ratings.sort((a, b) => b.pressure - a.pressure || a.cost - b.cost));
     }
-    const {pressure, hit, activation = hit, cost, pool} = best;
-    let budgets = [[budget, 1]];
-    if (pool !== undefined) {
-      const next = remaining.slice();
-      next[pool] -= cost;
-      const success = next.join(",");
-      next[pool] = remaining[pool] - Math.min(1, cost);
-      budgets = [[success, activation], [next.join(","), 1 - activation]];
-    }
-    const result = {pressure, budgets};
-    cache.set(key, result);
-    return result;
+    return byWounds.get(wounds);
   }
-  return {initial, get};
+
+  if (pools.every(([, capacity], i) => capacity >= ROUNDS * maxCosts[i])) {
+    let output = 0;
+    for (const [wounds, turns] of turnsAtWounds) output += turns * (options(wounds)[0]?.pressure ?? 0);
+    return output;
+  }
+
+  const futureValues = new Map(), actionValues = new Map();
+  function future(rounds, state, budget) {
+    if (!rounds) return 0;
+    // Extra points beyond the largest possible spend cannot affect any decision.
+    const available = budget.map((n, i) => Math.min(n, rounds * maxCosts[i]));
+    const key = `${rounds}/${state}/${available}`;
+    if (futureValues.has(key)) return futureValues.get(key);
+    let value = 0;
+    for (const [next, probability] of afterRound(state)) {
+      const result = next % 2 ? future(rounds - 1, next, available) : bestAction(rounds, next, available);
+      value += probability * result;
+    }
+    futureValues.set(key, value);
+    return value;
+  }
+  function bestAction(rounds, state, budget) {
+    const key = `${rounds}/${state}/${budget}`;
+    if (actionValues.has(key)) return actionValues.get(key);
+    const unspent = future(rounds - 1, state, budget);
+    let best = unspent;
+    for (const {pressure, activation, pool, cost} of options(woundsOf(state))) {
+      // Even with this cast for free, later, weaker options cannot improve the best plan.
+      if (pressure + unspent <= best) break;
+      if (cost && budget[pool] < cost) continue;
+      if (rounds === 1 || !cost || budget[pool] >= rounds * maxCosts[pool]) {
+        best = pressure + unspent;
+        break;
+      }
+      const next = budget.slice();
+      next[pool] -= cost;
+      let value = pressure;
+      if (activation) value += activation * future(rounds - 1, state, next);
+      if (activation < 1) {
+        next[pool] = budget[pool] - Math.min(1, cost);
+        value += (1 - activation) * future(rounds - 1, state, next);
+      }
+      best = Math.max(best, value);
+    }
+    actionValues.set(key, best);
+    return best;
+  }
+  return future(ROUNDS, initialState, pools.map(([, capacity]) => capacity));
 }
 
 export function combatEstimate(profile, {woundCap = 0, opponent = STANDARD} = {}) {
-  const turnsByBudget = turnOptions(profile, opponent, woundCap);
   const maxHitsPerRound = Math.max(1, ...opponent.attacks.map(attack => attack.shots ?? 1));
   const maxBennies = bounded(profile.bennies, 0, ROUNDS * maxHitsPerRound);
   const key = (wounds, bennies, shaken) => (wounds * (maxBennies + 1) + bennies) * 2 + Number(shaken);
@@ -365,12 +395,10 @@ export function combatEstimate(profile, {woundCap = 0, opponent = STANDARD} = {}
       }
     }
   }
-  // Damage and Soak depend on the defender's health, not on its remaining PP
-  // or which round it is. Reuse the same transition across those branches.
-  function afterAttack(state) {
+  function afterRound(state) {
     if (incomingStates.has(state)) return incomingStates.get(state);
-    const next = new Map();
-    if (!incoming.length) next.set(state, 1);
+    const hitStates = new Map();
+    if (!incoming.length) hitStates.set(state, 1);
     for (const {weight, hits} of incoming) {
       let branch = new Map([[state, weight]]);
       for (const hit of hits) {
@@ -378,41 +406,37 @@ export function combatEstimate(profile, {woundCap = 0, opponent = STANDARD} = {}
         for (const [prior, mass] of branch) receive(prior, hit, mass, results);
         branch = results;
       }
-      for (const [end, mass] of branch) mergeProbability(next, end, mass);
+      for (const [end, mass] of branch) mergeProbability(hitStates, end, mass);
+    }
+    const next = new Map();
+    for (const [end, mass] of hitStates) {
+      if (end % 2) {
+        const recovered = mass * recoveryOdds(profile, woundsOf(end));
+        if (recovered) mergeProbability(next, end - 1, recovered);
+        if (recovered < mass) mergeProbability(next, end, mass - recovered);
+      } else mergeProbability(next, end, mass);
     }
     incomingStates.set(state, next);
     return next;
   }
-  let states = new Map([[turnsByBudget.initial, new Map([[key(0, maxBennies, false), 1]])]]);
-  let turns = 0, output = 0;
+  const start = key(0, maxBennies, false);
+  const turnsAtWounds = new Map();
+  let states = new Map([[start, 1]]), turns = 0;
   for (let round = 0; round < ROUNDS; round++) {
     const next = new Map();
-    const addState = (budget, state, chance) => {
-      if (!chance) return;
-      if (!next.has(budget)) next.set(budget, new Map());
-      mergeProbability(next.get(budget), state, chance);
-    };
-    const add = (budget, wounds, bennies, shaken, chance) => {
-      if (!chance || wounds > profile.wounds) return;
-      const canAct = shaken ? recoveryOdds(profile, wounds) : 1;
-      const acting = chance * canAct;
-      addState(budget, key(wounds, bennies, shaken), chance - acting);
-      if (acting) {
-        const turn = turnsByBudget.get(wounds, budget);
-        turns += acting;
-        output += acting * turn.pressure;
-        for (const [newBudget, probability] of turn.budgets) addState(newBudget, key(wounds, bennies, false), acting * probability);
-      }
-    };
-    for (const [budget, group] of states) for (const [state, chance] of group) {
-      for (const [end, probability] of afterAttack(state)) {
-        add(budget, woundsOf(end), benniesOf(end), Boolean(end % 2), chance * probability);
-      }
+    for (const [state, mass] of states) for (const [end, probability] of afterRound(state)) {
+      mergeProbability(next, end, mass * probability);
+    }
+    for (const [end, mass] of next) {
+      if (end % 2) continue;
+      turns += mass;
+      mergeProbability(turnsAtWounds, woundsOf(end), mass);
     }
     states = next;
   }
+  const survival = [...states.values()].reduce((total, probability) => total + probability, 0);
+  const output = benchmarkOutput(profile, opponent, woundCap, start, afterRound, woundsOf, turnsAtWounds);
   const score = output + (profile.attacks.length ? .1 * turns : 0);
-  const survival = [...states.values()].reduce((sum, group) => sum + [...group.values()].reduce((subtotal, chance) => subtotal + chance, 0), 0);
   return {score, turns, output, survival};
 }
 

@@ -88,6 +88,37 @@ try {
       || getComputedStyle(targetRows.querySelector(".sbe-target-roll-box > a")).padding !== "2px 4px") {
       throw Error("Target action spacing is incorrect");
     }
+    const targetRow = portrait.closest("details");
+    targetRow.insertAdjacentHTML("beforeend", "<div class='sbe-target-flags'>Target flags</div>");
+    const flags = roots[1].querySelector(".sbe-chat-roll-flags");
+    flags.insertAdjacentHTML("beforeend", "<div>Flags</div>");
+    const modifiers = roots[1].querySelector("details.modifiers");
+    modifiers.querySelector(".modifier-list").innerHTML = "<li>Modifier</li>";
+    modifiers.querySelector("summary").addEventListener("click", event => {
+      event.preventDefault();
+      throw Error("SWADE's height animation intercepted the Modifiers transition");
+    });
+    for (const accordion of [targetRow, flags, modifiers]) {
+      const summary = accordion.querySelector("summary");
+      const height = () => accordion.getBoundingClientRect().height;
+      const collapsed = height();
+      if (!summary.checkVisibility() || collapsed + 1 < summary.getBoundingClientRect().height) {
+        throw Error(`${accordion.className} header is clipped`);
+      }
+      summary.click();
+      const openingHeight = height();
+      await new Promise(resolve => setTimeout(resolve, 180));
+      if (!accordion.open || height() <= openingHeight || openingHeight > collapsed + 1) {
+        throw Error("Chat accordion failed to expand smoothly");
+      }
+      summary.click();
+      if (height() <= collapsed) throw Error("Chat accordion snapped closed");
+      await new Promise(resolve => setTimeout(resolve, 180));
+      if (accordion.open || Math.abs(height() - collapsed) > 1) throw Error("Chat accordion failed to close");
+    }
+    if (getComputedStyle(targetRows).borderTopWidth !== "0px" || getComputedStyle(targetRow).borderBottomWidth !== "0px") {
+      throw Error("Target rows still have dividers");
+    }
 
     for (const withModifiers of [true, false]) {
       const root = document.createElement("article");
@@ -144,6 +175,3 @@ try {
   assert.deepEqual(errors, []);
   console.log("PASS saved chat history, target actions, Cast Options placement, and template panel styling");
 } finally { await browser.close(); }
-
-
-

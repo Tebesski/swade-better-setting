@@ -2,6 +2,7 @@ import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID} from "./skills.mjs";
 import {wrapMethod} from "./integrations.mjs";
 import {moduleScriptBase} from "./module-imports.mjs";
+import {strengthShortfall} from "./minimum-strength.mjs";
 
 const ARMOR_SETTING = "armorStrengthPenalties";
 const ENCUMBRANCE_SETTING = "effectEncumbrance";
@@ -48,25 +49,14 @@ export function registerEncumbranceSettings() {
   });
 }
 
-// The displayed d12+N is N steps above d12. Flat modifiers on smaller dice
-// do not change their die type. The system's carrying Strength steps cover Brawny and Soldier.
-function strengthStep(sides, bonus = 0) {
-  if (sides >= 12) return 5 + Math.max(0, Math.trunc((sides - 12) / 2) + bonus);
-  return Math.max(0, Math.floor((sides - 2) / 2));
-}
-
 function preparePenalties(actor) {
   const {system} = actor;
   const {pace} = system;
   let pacePenalty = 0;
   if (enabled(ARMOR_SETTING)) {
-    const {die, encumbranceSteps} = system.attributes.strength;
-    const step = strengthStep(die.sides, die.modifier) + Math.max(0, encumbranceSteps);
     for (const armor of actor.itemTypes.armor) {
       if (armor.system.equipStatus < CONFIG.SWADE.CONST.EQUIP_STATE.EQUIPPED) continue;
-      const requirement = armor.system.minStr.trim().match(/^(?:d\s*)?(\d+)(?:\s*\+\s*(\d+))?$/i);
-      if (!requirement) continue;
-      const shortfall = strengthStep(Number(requirement[1]), Number(requirement[2] ?? 0)) - step;
+      const shortfall = strengthShortfall(system.attributes.strength, armor.system.minStr);
       if (shortfall <= 0) continue;
       pacePenalty += shortfall;
       system.stats.globalMods.agility.push({label: `${game.i18n.localize("SWADE.MinStr")} (${armor.name})`, value: -shortfall});

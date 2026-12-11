@@ -1,5 +1,40 @@
 {
   "swade-better-setting": {
+    "Fantasy": {
+      "Name": "Fantasy Companion automation",
+      "Hint": "Use Better SWADE automation for supported Fantasy Companion rules and items.",
+      "SwiftFlight": "Swift Flight",
+      "GreaterDarksight": "Greater Darksight",
+      "GreaterFarsight": "Greater Farsight",
+      "Deflection": "Deflection",
+      "Strong": "Strong",
+      "ShakeOffBlind": "Shake Off Blind",
+      "Duration": "Duration",
+      "DurationMinutes": "Minutes",
+      "Melee": "Melee",
+      "Ranged": "Ranged",
+      "AdditionalRecipients": "Additional Recipients",
+      "ExtraOne": "1 extra recipient",
+      "ExtraMany": "{count} extra recipients",
+      "MissingThievesTools": "No Thieves’ Tools",
+      "DoubleShot": "Double Shot",
+      "MissingAttackSkill": "Add the weapon’s attack skill to use Double Shot.",
+      "DoubleShotLimit": "Double Shot is unavailable for this turn.",
+      "TwoProjectiles": "Double Shot needs two projectiles.",
+      "OneDoubleShotTarget": "Choose a single target for Double Shot.",
+      "DrinkAntitoxin": "Use Antitoxin",
+      "UseSmokestick": "Place Smokestick",
+      "ApplyBarding": "Grant Arcane Barding",
+      "AnimalRecipient": "Choose one animal whose actor you can edit.",
+      "AntitoxinApplied": "{name} gains +4 to resist poison for one hour.",
+      "OwnedRecipient": "Select one recipient whose actor you can edit.",
+      "UseFailed": "Foundry could not spend the item."
+    },
+    "CoreRules": {
+      "FastHealing": "Fast Healing",
+      "FastHealingHint": "Use shorter Natural Healing intervals for Wild Cards.",
+      "Bruises": "Bumps & Bruises"
+    },
     "TokenDrop": {
       "CannotEdit": "You do not have permission to add content to this token.",
       "Unavailable": "The dropped document is no longer available.",
@@ -122,6 +157,8 @@
       "ContributionOverridden": "The manual CR takes precedence over this contribution.",
       "ContributionWarning": "Includes a GM-assigned support or control contribution of {value}% of a Novice Wild Card.",
       "ManualContribution": "Includes GM contribution",
+      "MinimumStrengthReview": "{name} is below its Minimum Strength requirement. Check its special damage formula.",
+      "AmmunitionReview": "{name} assumes ammunition is available and the weapon is ready to fire each turn. Check its reload time and magazine.",
       "FeatureChange": "{name} · Direct-combat CR {before} → {after} ({delta}% of a Novice Wild Card’s strength)",
       "FeatureNoChange": "{name} · No measurable change in the direct-combat model. Check situational or narrative effects separately.",
       "TacticalEdges": "Review Edges with extra actions, reactions or conditional triggers ({names})."

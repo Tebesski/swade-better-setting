@@ -69,6 +69,10 @@ try {
     jobs[5](null);
     await Promise.resolve();
     if (!roots[0].textContent.includes("High") || chance() !== "PartyWinChance: —") throw Error("Unavailable forecast showed a win chance");
+    refresh(app, roots[0]);
+    jobs.at(-1)({wins: 90, unresolved: 5, trials: 100});
+    await Promise.resolve();
+    if (!roots[0].textContent.includes("Low") || chance() !== "PartyWinChance: —") throw Error("Unfinished fights counted as party wins");
 
     const hooks = new Map();
     globalThis.Hooks = {on: (name, callback) => hooks.set(name, callback)};
@@ -85,9 +89,10 @@ try {
     for (let i = 0; i < 100; i++) {
       hooks.get("updateActor")({id: "unrelated"});
       hooks.get("updateToken")(trackedToken, {_id: "token", x: i});
+      hooks.get("updateCombatant")(combatants[0], {initiative: i, system: {cardValue: i, hasJoker: false}});
     }
     await frames();
-    if (totals.length !== calls) throw Error("Unrelated updates or token moves refreshed the encounter");
+    if (totals.length !== calls) throw Error("Unrelated updates, token moves or initiative draws refreshed the encounter");
     for (let i = 0; i < 100; i++) hooks.get("updateItem")({actor: ally});
     await frames();
     if (totals.length !== calls + 2) throw Error("Tracked changes did not batch into one refresh per view");

@@ -61,7 +61,7 @@ function browseBulk(record, weightUnit) {
   return number(value, pounds < 0.1 ? 0 : pounds < 5 ? 0.1 : Math.ceil(pounds / 10));
 }
 
-export function itemFacets(record, kind, {tiers = [], bulkValue, weightUnit, normalizeFlags = tags => tags.map(flagKey).filter(Boolean)} = {}) {
+export function itemFacets(record, kind, {tiers = [], bulkValue, weightUnit, reachFromFlags, normalizeFlags = tags => tags.map(flagKey).filter(Boolean)} = {}) {
   const system = record.system ?? {};
   const flags = record.flags?.[EFFECTS] ?? {};
   const blocked = new Set(normalizeFlags(list(flags.excludedTags)));
@@ -87,7 +87,9 @@ export function itemFacets(record, kind, {tiers = [], bulkValue, weightUnit, nor
       facets.minStr = /^\d/.test(minimum) ? `d${minimum}` : minimum || "none";
     }
     if (armor) Object.assign(facets, {location: values(system.locations), heavyArmor: yn(system.isHeavyArmor), natural: yn(system.isNaturalArmor)});
-    if (weapon) Object.assign(facets, {damage: system.damage, range: system.range, ap: number(system.ap, 0),
+    const reach = weapon && Number(system.rangeType) !== 1 ? reachFromFlags?.(tags) : null;
+    const range = reach == null ? system.range : [system.range, `Reach ${reach}`].filter(Boolean);
+    if (weapon) Object.assign(facets, {damage: system.damage, range, ap: number(system.ap, 0),
       rangeType: String(system.rangeType ?? 2), rof: number(system.rof, 1), parry: number(system.parry, 0),
       reload: system.reloadType ?? "none", heavyWeapon: yn(system.isHeavyWeapon), natural: yn(grid.naturalWeapon || tags.includes("natural-weapon"))});
   }

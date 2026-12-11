@@ -48,6 +48,46 @@ test("Extra training gives the archetype's focus d6, d8 or d10 without setting i
     makePreset("brute", "Legendary", "", undefined, true));
 });
 
+test("the prepared loadout supplies weapon damage, handling, ranged defenses and the caster's fallback", t => {
+  const {game, CONFIG, Roll} = globalThis;
+  t.after(() => Object.assign(globalThis, {game, CONFIG, Roll}));
+  globalThis.game = {i18n: {localize: key => key}, modules: new Map(), settings: {get: () => false}};
+  globalThis.CONFIG = {SWADE: {attributes: Object.fromEntries(
+    ["agility", "smarts", "spirit", "strength", "vigor"].map(key => [key, {long: key}]))}};
+  globalThis.Roll = {replaceFormulaData: (formula, data) => formula.replace("@str", data.str)};
+  const skill = (name, sides, swid = name.toLowerCase()) => ({name, system: {die: {sides}, swid}});
+  const stat = {die: {sides: 6}};
+  const source = {type: "npc", isWildcard: false, getFlag: () => false, getRollData: () => ({str: "1d4"}),
+    system: {attributes: {strength: {die: {sides: 4}}, vigor: stat, spirit: stat}, wounds: {max: 0},
+      powerPoints: {general: {max: 3}}, stats: {parry: {value: 5}, toughness: {value: 5, armor: 0}}},
+    itemTypes: {skill: [skill("Nameless skill id", 12, ""), skill("Duplicate id", 4, "shooting"), skill("Shooting", 8), skill("Fighting", 6)],
+      edge: ["dodge", "rock-and-roll"].map(swid => ({system: {swid}})),
+      shield: [{isReadied: true, system: {cover: 4}}, {isReadied: false, system: {cover: 6}}], power: [], weapon: []}};
+  const arm = (name, rangeType, trait, damage) => ({name, type: "weapon", isReadied: true,
+    system: {rangeType, damage, minStr: "d8", actions: {trait}, rof: 3, ap: 2, bonusDamageDie: 8, isHeavyWeapon: true}});
+  const weapons = source.itemTypes.weapon = [arm("Sword", 0, "Fighting", "@str+d8+1"), arm("Rifle", 1, "Shooting", "2d8"),
+    {...arm("Spare", 1, "Shooting", "3d12"), isReadied: false}];
+  const bolt = {name: "Bolt", type: "power", system: {swid: "bolt", damage: "2d6", pp: 3, actions: {trait: ""}}};
+  source.itemTypes.power.push(bolt);
+  const profile = () => actorCombatProfile(source).profile;
+  const first = profile();
+  assert.equal(first.attacks.length, 3);
+  const [sword, rifle, spell] = first.attacks;
+  assert.deepEqual(sword.damage, {dice: [4, 4], flat: 1});
+  assert.deepEqual(rifle.damage, {dice: [8, 8], flat: 0});
+  assert.deepEqual([rifle.trait.sides, rifle.trait.modifier, rifle.ap, rifle.shots, rifle.recoil, rifle.heavyWeapon], [8, -2, 2, 3, false, true]);
+  assert.deepEqual(rifle.raiseDice, [8]);
+  assert.deepEqual([spell.trait.sides, spell.trait.modifier], [4, -2]);
+  assert.deepEqual(first.attackModifiers, {melee: 0, ranged: -4, power: 0});
+  assert.ok(strike(spell, first).hit < strike(spell, {...first, attackModifiers: {}}).hit);
+  source.itemTypes.shield[0].isReadied = false;
+  source.system.attributes.strength.encumbranceSteps = 2;
+  assert.equal(profile().attackModifiers.ranged, -2);
+  assert.equal(profile().attacks[1].trait.modifier, 0);
+  weapons.length = 0;
+  assert.deepEqual(profile().attacks.map(a => a.mode), ["power", "melee"]);
+});
+
 test("manual contribution is additive strength and can rate an otherwise noncombatant", () => {
   const noncombat = {...creatureRating({...STANDARD, attacks: []}, 4), warnings: [], rated: false, woundCap: 4};
   assert.equal(withCombatContribution(noncombat, 0), noncombat);
@@ -374,6 +414,30 @@ test("Power Points carry between turns with separate pools and failure costs whi
   close(estimate([spell, {...spell, resource: {...spell.resource, key: "focus"}}]), 2);
   close(estimate([{...spell, trait: {sides: 6}, resource: {...spell.resource, capacity: 3}}]), .75);
   close(estimate([{...spell, actionCost: 2}], 1), 1);
+});
+
+test("four-round CR preserves a cheaper viable routine when given an expensive alternative", () => {
+  const spell = (flat, cost) => ({...STANDARD.attacks[0], mode: "power", damage: {dice: [], flat}, raiseDice: [],
+    resource: {key: "pool", capacity: 4, cost}});
+  const cheap = spell(15, 1), expensive = spell(18, 4);
+  const rate = attacks => creatureRating({...STANDARD, attacks});
+  assert.equal(rate([cheap]).cr, 7);
+  assert.ok(rate([cheap, expensive]).strength >= rate([cheap]).strength);
+  close(rate([expensive, cheap]).strength, rate([cheap, expensive]).strength);
+
+  // Independent recursion: exactly 75% activate; each successful cast on this
+  // defender causes one or two Wounds. Shaken never costs it a turn in this fixture.
+  const foe = {...STANDARD, toughness: 10, spirit: {sides: 6, modifier: 20, extraCritChance: 0}, attacks: []};
+  const optimal = (rounds, pp) => {
+    if (!rounds || !pp) return 0;
+    const fail = .25 * optimal(rounds - 1, pp - 1);
+    const use = (cost, wounds) => fail + .75 * (wounds + optimal(rounds - 1, pp - cost));
+    return Math.max(use(1, 1), pp >= 4 ? use(4, 2) : 0);
+  };
+  for (const points of [1, 2, 3, 4, 5, 8, 12, 16]) {
+    const attacks = [cheap, expensive].map(a => ({...a, resource: {...a.resource, capacity: points}}));
+    close(combatEstimate({...STANDARD, attacks}, {opponent: foe}).output, optimal(4, points));
+  }
 });
 
 test("compiled casting assigns the native arcane name, trait, and pool separately for each power", () => {

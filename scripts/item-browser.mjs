@@ -5,7 +5,6 @@ import {GEAR_TYPES, matchesItemFacet, parseBulkBound, typeMatches} from "./item-
 import {loadItemCatalog} from "./item-browser-catalog.mjs";
 import {visibleBrowserEffect} from "./compendium-sources.mjs";
 import {openInventoryItemBuilder} from "./improvised-weapons.mjs";
-import {bindFlagSuggestions} from "./flag-suggestions.mjs";
 import {addEffectToActor} from "./token-drops.mjs";
 
 const {ApplicationV2, HandlebarsApplicationMixin} = foundry.applications.api;
@@ -145,12 +144,11 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
 
   collectOptions(collator) {
     this.availableSources = new Map();
-    this.flagOptions = [];
-    const choices = new Map(this.definitions.map(field => [field.key, new Map()]));
+    const selectFields = this.definitions.filter(field => field.mode === "select");
+    const choices = new Map(selectFields.map(field => [field.key, new Map()]));
     for (const row of this.rows) {
       this.availableSources.set(row.source, row.sourceName);
-      for (const field of this.definitions) {
-        if (field.mode !== "select" && field.mode !== "flags") continue;
+      for (const field of selectFields) {
         const value = row.facets[field.key];
         for (const raw of Array.isArray(value) ? value : [value]) {
           if (raw == null || raw === "") continue;
@@ -165,7 +163,6 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     }
     this.optionsByField = new Map([...choices].map(([key, values]) =>
       [key, [...values].sort((a, b) => collator.compare(a[1], b[1])).map(([key, name]) => ({key, name}))]));
-    this.flagOptions = this.optionsByField.get("flag").map(option => option.key);
   }
 
   findMatches() {
@@ -266,9 +263,6 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     const filters = this.parts.filters;
     if (filters.dataset.bound) return;
     filters.dataset.bound = "true";
-    bindFlagSuggestions(filters.querySelector('[data-facet="flag"]'), () => this.flagOptions, {
-      multiple: true, normalize: addon("swade-better-effects")?.normalizeFlag
-    });
     filters.addEventListener("input", event => {
       if (event.target.matches("[data-source-query]")) {
         const query = normalizeName(event.target.value);
