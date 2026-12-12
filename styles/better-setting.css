@@ -78,7 +78,9 @@
 .application.swade.roll-dialog .sbs-scroll-modifiers > .modifier-entry {
   align-items: center;
 }
-.application.swade.roll-dialog .presets + .bcs-roll-picker { margin-top: calc(5px - var(--spacer-16, 16px)); }
+.application.swade.roll-dialog .presets + :is(.bcs-roll-picker, .sbs-casting-modifiers) {
+  margin-top: calc(5px - var(--spacer-16, 16px));
+}
 .application.swade.roll-dialog .sbs-roll-footer { display: flex; flex-wrap: wrap; gap: 5px; }
 .application.swade.roll-dialog .sbs-roll-footer > button[type="submit"] {
   display: flex; align-items: center; gap: 5px; flex: 1 1 100%; width: 100%; min-width: 0;
