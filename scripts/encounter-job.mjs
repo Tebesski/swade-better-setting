@@ -14,18 +14,27 @@ export function requestEncounterForecast(combat, sides, woundCap) {
   cancelEncounterForecast(combat);
   let cancel;
   const promise = new Promise(resolve => {
-    let worker, timeout;
+    let worker, timeout, bootstrap;
     let settled = false;
     function finish(result) {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       worker?.terminate();
+      if (bootstrap) URL.revokeObjectURL(bootstrap);
       resolve(result);
     }
     cancel = () => finish(null);
     try {
-      worker = new Worker(new URL("./encounter-worker.mjs", import.meta.url), {type: "module"});
+      const entry = new URL("./encounter-worker.mjs", import.meta.url);
+      if (globalThis.location && entry.origin !== globalThis.location.origin) {
+        // Forge can serve our module from its CDN. The worker entry must be
+        // same-origin, but a module worker can import the CORS-enabled script.
+        bootstrap = URL.createObjectURL(new Blob(
+          [`import ${JSON.stringify(entry.href)};`], {type: "text/javascript"}
+        ));
+      }
+      worker = new Worker(bootstrap ?? entry, {type: "module"});
       worker.onmessage = event => finish(event.data);
       worker.onerror = cancel;
       worker.onmessageerror = cancel;

@@ -4,7 +4,8 @@ import {chromium} from "playwright";
 
 const main = await readFile(new URL("../scripts/main.mjs", import.meta.url), "utf8");
 assert.match(main, /Hooks\.once\("setup", \(\) => \{[^]*?installChatLayout\(\)[^]*?\n\}\);/);
-const source = await readFile(new URL("../scripts/chat-layout.mjs", import.meta.url), "utf8");
+const source = (await Promise.all(["canvas-locate.mjs", "chat-layout.mjs"]
+  .map(file => readFile(new URL(`../scripts/${file}`, import.meta.url), "utf8")))).join("\n");
 const css = await readFile(new URL("../styles/chat.css", import.meta.url), "utf8");
 const browser = await chromium.launch({headless: true, executablePath: process.env.LOCALAPPDATA
   + "/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-win64/chrome-headless-shell.exe"});
@@ -21,13 +22,13 @@ try {
     const weapon = {type: "weapon", name: "Fire Hurl", img: "", system: {range: "6/12/24", description: "<p>Weapon description</p>"}};
     globalThis.game = {scenes: new Map(), actors: new Map(), user: {}, settings: {get: () => false}, modules: new Map([
       ["swade-better-powers", {api: {powerChatDescription: async item => item.type === "power"
-        ? {description: "<p>Saved power description</p>", modifiers: "<p>Damaging modifier</p>"}
+        ? {description: "<p>Saved power description</p>", modifiers: '<section class="sbs-power-modifier-summary"><hr><h3>Modifiers</h3><ul><li>Damaging modifier</li></ul></section>'}
         : {description: item.system.description, modifiers: ""}}}]
     ])};
     globalThis.foundry = {utils: {fromUuidSync: uuid => uuid === "Item.weapon" ? weapon : item}};
     const instrumented = source.replace("function layout(message, root) {", "function layout(message, root) { globalThis.layoutRuns = (globalThis.layoutRuns ?? 0) + 1;");
     new Function("sbsI18n", "usesTargetRows", instrumented.replace(/^import .*;\r?\n/gm, "").replaceAll("export ", "")
-      + ";installChatLayout();")(key => key, () => true);
+      + ";installChatLayout();")(key => key.endsWith(".PowerModifiers") ? "Power Modifiers" : key, () => true);
     const render = hooks.get("renderChatMessageHTML");
     const roots = [];
     // Foundry renders a batch of saved cards before attaching the chat log.
@@ -39,7 +40,7 @@ try {
     }
     // Other modules finish their own render work while these roots are detached.
     for (const root of roots) {
-      root.querySelector(".message-content").insertAdjacentHTML("beforeend", '<header class="card-header"><h3>Launch</h3></header><details class="sbe-chat-roll-flags"><summary>Flags</summary></details><button class="sbp-cast-options-button">Casting Options</button><section class="sbe-target-responses">Target results</section>');
+      root.querySelector(".message-content").insertAdjacentHTML("beforeend", '<header class="card-header"><button class="item-name"><h3>Launch</h3></button></header><details class="sbe-chat-roll-flags"><summary>Flags</summary></details><button class="sbp-cast-options-button">Casting Options</button><section class="sbe-target-responses">Target results</section>');
     }
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     document.body.append(...roots);
@@ -48,6 +49,13 @@ try {
       if (root.querySelectorAll(".card-header").length !== 1) throw Error("Duplicate header; layout runs=" + globalThis.layoutRuns + "; visibility=" + document.visibilityState);
       if (!root.querySelector(".card-header + .sbe-chat-roll-flags + .sbs-chat-stats + .sbs-chat-description")) throw Error("History header/flags/description ordering incorrect");
       if (!root.querySelector(".sbs-power-description").textContent.includes("Saved power description")) throw Error("History description missing");
+      if (root.querySelector(".card-header button, .card-header a")
+        || root.querySelector(".card-header h3")?.textContent !== "Launch") throw Error("Power title should be plain text");
+      const powerModifiers = root.querySelector(".sbs-chat-description > .sbs-power-description + .sbs-chat-power-modifiers");
+      if (powerModifiers?.querySelector("summary")?.textContent !== "Power Modifiers"
+        || powerModifiers.querySelector("li")?.textContent !== "Damaging modifier"
+        || powerModifiers.querySelector("hr, h3, .sbs-power-modifier-summary")
+        || getComputedStyle(powerModifiers).borderBlockWidth !== "0px") throw Error("Power Modifiers should have a distinct, divider-free accordion");
       if (!root.querySelector(".swade-roll-message > .sbp-cast-options-button + details.modifiers:last-child")) throw Error("History roll controls ordering incorrect");
       if (getComputedStyle(root.querySelector(".targets")).display !== "none") throw Error("Legacy targets still visible");
     }
@@ -83,6 +91,16 @@ try {
     if (JSON.stringify(canvasCalls) !== JSON.stringify([
       ["pan", {x: 120, y: 360}], ["ping", {x: 120, y: 360}, {pull: false, style: "pulse"}],
     ])) throw Error("Target portrait should pan and send a regular ping to the same point");
+    game.release = {build: 371};
+    game.user.broadcastActivity = activity => canvasCalls.push(["broadcast", activity.ping.pull]);
+    canvas.stage = {scale: {x: 1}};
+    canvas.controls = {handlePing(_user, _point, ping) { canvasCalls.push(["local", ping.pull, ping.constrainPan]); }};
+    portrait.click();
+    target.hidden = true;
+    portrait.click();
+    if (JSON.stringify(canvasCalls.slice(2)) !== JSON.stringify([
+      ["broadcast", false], ["local", true, "scene"], ["local", true, "scene"]
+    ])) throw Error("V14.371 should constrain only the local camera and keep hidden token pings private");
     if (portrait.closest("details").open) throw Error("Portrait click opened the target details");
     if (getComputedStyle(targetRows.querySelector(".sbe-target-controls")).gap !== "5px"
       || getComputedStyle(targetRows.querySelector(".sbe-target-roll-box > a")).padding !== "2px 4px") {
@@ -98,7 +116,17 @@ try {
       event.preventDefault();
       throw Error("SWADE's height animation intercepted the Modifiers transition");
     });
-    for (const accordion of [targetRow, flags, modifiers]) {
+    const powerModifiers = roots[1].querySelector(".sbs-chat-power-modifiers");
+    const powerDescription = powerModifiers.parentElement;
+    powerDescription.open = false;
+    await new Promise(resolve => setTimeout(resolve, 180));
+    if (powerModifiers.checkVisibility({contentVisibilityAuto: true}) && powerModifiers.getBoundingClientRect().height) {
+      throw Error("Power Modifiers remain visible when Description is closed");
+    }
+    powerDescription.open = true;
+    powerModifiers.open = false;
+    await new Promise(resolve => setTimeout(resolve, 180));
+    for (const accordion of [targetRow, flags, modifiers, powerModifiers]) {
       const summary = accordion.querySelector("summary");
       const height = () => accordion.getBoundingClientRect().height;
       const collapsed = height();

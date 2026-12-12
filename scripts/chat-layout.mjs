@@ -1,5 +1,6 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {usesTargetRows} from "./chat-target-data.mjs";
+import {locateCanvasPoint} from "./canvas-locate.mjs";
 
 const observers = new Map();
 const rootObservers = new WeakMap();
@@ -19,20 +20,21 @@ function after(anchor, node) {
 function powerDescription(root, content, item) {
   let state = descriptions.get(root);
   if (state) {
-    for (const duplicate of content.querySelectorAll(".sbs-chat-description")) if (duplicate !== state.accordion) duplicate.remove();
+    for (const duplicate of content.querySelectorAll(".sbs-chat-description, .sbs-chat-power-modifiers")) {
+      if (duplicate !== state.accordion && duplicate !== state.modifiers) duplicate.remove();
+    }
     return state;
   }
   // Reroll providers may copy already-rendered HTML into a fresh chat message.
-  content.querySelectorAll(".sbs-chat-description").forEach(node => node.remove());
+  content.querySelectorAll(".sbs-chat-description, .sbs-chat-power-modifiers").forEach(node => node.remove());
   const description = document.createElement("section"); description.className = "sbs-power-description";
-  const modifiers = document.createElement("section"); modifiers.className = "sbs-power-description-modifiers";
   const accordion = document.createElement("details"); accordion.className = "sbs-chat-description"; accordion.open = true;
   const divider = document.createElement("summary"); divider.className = "sbs-description-divider";
   divider.setAttribute("aria-label", sbsI18n("swade-better-setting.UI.Itemdescription_89ed70057c"));
   divider.dataset.tooltipText = sbsI18n("swade-better-setting.UI.Collapseorexpanditemdescription_53c9288942");
   const label = document.createElement("span"); label.className = "sbs-description-label"; label.textContent = sbsI18n("swade-better-setting.UI.Description_526e0087cc");
-  divider.append(label); accordion.append(divider, description, modifiers);
-  state = {description, modifiers, accordion}; descriptions.set(root, state);
+  divider.append(label); accordion.append(divider, description);
+  state = {accordion}; descriptions.set(root, state);
   const powers = game.modules.get("swade-better-powers")?.api;
   const load = powers?.powerChatDescription ? powers.powerChatDescription(item) : (async () => {
     const source = document.createElement("div"); source.innerHTML = item.system.description ?? "";
@@ -42,7 +44,18 @@ function powerDescription(root, content, item) {
   })();
   void load.then(data => {
     if (!content.contains(description)) return;
-    description.innerHTML = data.description; modifiers.innerHTML = data.modifiers;
+    description.innerHTML = data.description;
+    if (item.type !== "power" || !data.modifiers?.trim()) return;
+    const modifiers = document.createElement("details"); modifiers.className = "sbs-chat-power-modifiers"; modifiers.open = true;
+    const summary = document.createElement("summary"); summary.className = "sbs-description-divider";
+    summary.textContent = sbsI18n("swade-better-setting.UI.PowerModifiers");
+    const body = document.createElement("div"); body.className = "sbs-power-description-modifiers";
+    body.innerHTML = data.modifiers;
+    body.querySelectorAll(".sbs-power-modifier-summary > :is(hr, h3, summary)").forEach(node => node.remove());
+    body.querySelectorAll(".sbs-power-modifier-summary").forEach(node => node.replaceWith(...node.childNodes));
+    modifiers.append(summary, body);
+    state.modifiers = modifiers;
+    accordion.append(modifiers);
   }).catch(error => console.error("Better Setting | Power chat description", error));
   return state;
 }
@@ -95,6 +108,9 @@ function layout(message, root) {
   const hideItem = item?.actor?.type === "npc" && !game.user.isGM && game.settings.get("swade", "hideNpcItemChatCards");
   if (item && !hideItem) {
     let itemHeader = card.querySelector(":scope > .card-header") ?? content.querySelector(".card-header");
+    if (item.type === "power" && itemHeader?.classList.contains("sbs-roll-item-header")) {
+      itemHeader = content.querySelector(".card-header:not(.sbs-roll-item-header)") ?? itemHeader;
+    }
     if (!itemHeader) {
       itemHeader = root.ownerDocument.createElement("header");
       itemHeader.className = "card-header flexrow sbs-roll-item-header";
@@ -109,6 +125,13 @@ function layout(message, root) {
       // discard our interim header rather than nesting both in the result.
       for (const duplicate of content.querySelectorAll(".card-header")) if (duplicate !== itemHeader) duplicate.remove();
       if (card.firstElementChild !== itemHeader) card.prepend(itemHeader);
+      const nativeTitle = itemHeader.querySelector(":scope > :is(button, a).item-name");
+      if (nativeTitle) {
+        const title = root.ownerDocument.createElement("h3");
+        title.className = "sbs-chat-power-title";
+        title.textContent = nativeTitle.textContent.trim() || item.name;
+        nativeTitle.replaceWith(title);
+      }
       content.querySelectorAll(".resist-rolls").forEach(group => group.remove());
     }
     if (item.type === "power" && item.system.rank && !itemHeader.querySelector(".sbs-chat-rank")) {
@@ -241,9 +264,7 @@ export function installChatLayout() {
         event.preventDefault(); event.stopImmediatePropagation();
         const token = foundry.utils.fromUuidSync(portrait.closest(".sbe-target-row").dataset.tokenUuid);
         if (!canvas.ready || token?.parent.id !== canvas.scene.id || !token.object?.visible) return ui.notifications.warn(sbsI18n("swade-better-setting.UI.Thistargetisnotvisibleon_0a78971b2e"));
-        const {x, y} = token.object.center;
-        void canvas.animatePan({x, y});
-        void canvas.ping({x, y}, {pull: false, style: CONFIG.Canvas.pings.types.PULSE});
+        void locateCanvasPoint(token.object.center, {shared: !token.hidden && !token.isSecret});
       }, {capture: true});
       wiredRoots.add(root);
     }
