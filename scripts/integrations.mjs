@@ -1,4 +1,5 @@
 import {t as sbsI18n} from "./i18n.mjs";
+import {excludedSettingItems} from "./setting-availability.mjs";
 import {MODULE_ID, PACK_ID, legacyParrySkill, normalizeName, skillData, withCoreSkills} from "./skills.mjs";
 import {getPack, isPrimaryGM, librarySkills, storeSkill} from "./library.mjs";
 import {createSkill} from "./creation.mjs";
@@ -62,7 +63,10 @@ export function installCoreSkills() {
       const allowed = await original(...args);
       if (allowed === false) return false;
       let cores;
-      try { cores = (await librarySkills()).filter(item => item.system.isCoreSkill); }
+      try {
+        const excluded = excludedSettingItems();
+        cores = (await librarySkills()).filter(item => item.system.isCoreSkill && !excluded.has(item.uuid));
+      }
       catch (error) {
         console.warn(`${MODULE_ID} | Using native actor defaults because the skill compendium is unavailable`, error);
         return allowed;

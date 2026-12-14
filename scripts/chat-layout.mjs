@@ -1,6 +1,7 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {usesTargetRows} from "./chat-target-data.mjs";
 import {locateCanvasPoint} from "./canvas-locate.mjs";
+import {installGroupedDamageDisplay} from "./grouped-damage-display.mjs";
 
 const observers = new Map();
 const rootObservers = new WeakMap();
@@ -221,6 +222,7 @@ function layout(message, root) {
 }
 
 export function installChatLayout() {
+  installGroupedDamageDisplay();
   Hooks.on("renderChatMessageHTML", (message, root) => {
     const copies = observers.get(message.id) ?? new Set();
     const previous = rootObservers.get(root);

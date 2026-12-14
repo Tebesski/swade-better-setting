@@ -3,6 +3,7 @@
 @import url("./chat.css");
 @import url("./scene-controls.css");
 @import url("./item-browser.css");
+@import url("./advancement.css");
 
 /* Apply SWADE's inventory icon styles without adding layout boxes to the row. */
 .swade .sbs-native-chat-icon, .swade .sbs-native-chat-icon > .inventory { display: contents; }

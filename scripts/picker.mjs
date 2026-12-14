@@ -1,6 +1,7 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID, normalizeName} from "./skills.mjs";
 import {getPack, librarySkills} from "./library.mjs";
+import {excludedSettingItems, inSetting} from "./setting-availability.mjs";
 
 const {ApplicationV2, HandlebarsApplicationMixin} = foundry.applications.api;
 export class ChoicePicker extends HandlebarsApplicationMixin(ApplicationV2) {
@@ -154,8 +155,10 @@ export class SkillPicker extends ChoicePicker {
       console.warn(`${MODULE_ID} | Skill picker`, error);
       return [];
     });
-    const skills = available.map(item => ({
-      key: item.id, favoriteKey: `skill:${item.id}`, name: item.name, img: item.img,
+    const excluded = excludedSettingItems();
+    const skills = available.filter(item => game.user.isGM || !excluded.has(item.uuid)).map(item => ({
+      key: item.id, uuid: item.uuid, favoriteKey: `skill:${item.id}`, name: item.name, img: item.img,
+      excluded: excluded.has(item.uuid),
       detail: item.system.isCoreSkill ? sbsI18n("swade-better-setting.UI.Core_70ea1983c9") : "", core: item.system.isCoreSkill, kind: "skill"
     }));
     const attributes = this.mode === "traits" ? Object.entries(CONFIG.SWADE.attributes).map(([key, attr]) => ({
@@ -204,6 +207,7 @@ export class SkillPicker extends ChoicePicker {
 
   async select(entry) {
     if (this.mode === "manage") return this.openSkillSheet(entry.key);
+    if (entry.kind === "skill" && !inSetting(entry.uuid)) return;
     const value = entry.kind === "attribute" ? entry.key.slice("attribute:".length) : entry.name;
     return this.onSelect?.(value, {...entry, linkedSkills: entry.kind === "attribute" && this.linkedAttributes.has(value)});
   }

@@ -18,6 +18,9 @@ import {openItemBrowser} from "./item-browser.mjs";
 import {installActorItemBrowsers} from "./actor-item-browsers.mjs";
 import {installActorTokenDrops} from "./token-drops.mjs";
 import {installChatLayout} from "./chat-layout.mjs";
+import {registerAdvancementSettings} from "./advancement-settings.mjs";
+import {installCharacterAdvancement} from "./advancement.mjs";
+import {arcaneBackground, installArcaneBackgroundFields} from "./arcane-backgrounds.mjs";
 import {encumbranceFromEffect, installEncumbrance, registerEncumbranceSettings} from "./encumbrance.mjs";
 import {installBruiseRecovery, recordBruise, trackedBruises, treatBruises} from "./bumps-and-bruises.mjs";
 import {ROLE_PROFILES} from "./npc-data.mjs";
@@ -57,6 +60,7 @@ Hooks.once("init", () => {
     registerFantasyCompanion();
   }
   registerThemes();
+  registerAdvancementSettings();
   registerEncumbranceSettings();
   registerNPCPresets(ROLE_PROFILES);
   game.settings.register(MODULE_ID, "fastHealing", {
@@ -98,10 +102,14 @@ Hooks.once("setup", () => {
   installCoreSkills();
   installSheetHooks(openCompendium);
   installActorItemBrowsers();
-  if (game.system.id === "swade") installActorTokenDrops();
+  if (game.system.id === "swade") {
+    installActorTokenDrops();
+    installCharacterAdvancement();
+    installArcaneBackgroundFields();
+  }
   installBestiary();
   installNPCTools();
-  game.modules.get(MODULE_ID).api = {openCompendium, openLibrary, openActorSkills, createSkill, openBestiary, openNPCBuilder,
+  game.modules.get(MODULE_ID).api = {openCompendium, openLibrary, openActorSkills, createSkill, openBestiary, openNPCBuilder, arcaneBackground,
     openModifierLibrary, saveModifierToLibrary, getGlobalModifiers, applyLibraryModifier, resolveCompendiumName, libraryActions,
     hasModifierDrag, readModifierDrag, writeModifierDrag, encumbranceFromEffect, recordBruise, trackedBruises, treatBruises,
     fantasyCastingEntry, fantasyEvasion, fantasyGangUpRelief, fantasyItemActions, fantasyMissileParry, fantasyParry, fantasyPower, fantasyPowerModifiers, fantasyRangeRelief, fantasyTemplateAutomation, fantasyVision,

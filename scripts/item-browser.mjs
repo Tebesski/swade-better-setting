@@ -6,6 +6,7 @@ import {loadItemCatalog} from "./item-browser-catalog.mjs";
 import {visibleBrowserEffect} from "./compendium-sources.mjs";
 import {openInventoryItemBuilder} from "./improvised-weapons.mjs";
 import {addEffectToActor} from "./token-drops.mjs";
+import {excludedSettingItems, inSetting} from "./setting-availability.mjs";
 
 const {ApplicationV2, HandlebarsApplicationMixin} = foundry.applications.api;
 const PAGE_SIZE = 50;
@@ -92,12 +93,12 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     results: {template: `modules/${MODULE_ID}/templates/item-browser-results.hbs`, scrollable: [".sbs-bestiary-list"]}
   };
 
-  constructor(actor, kind, {type, title, onSelect, onCreate, onAdded} = {}) {
+  constructor(actor, kind, {type, title, onSelect, onCreate, onAdded, filterRow, selectionOnly = false} = {}) {
     super({
       position: {width: Math.min(940, window.innerWidth - 32), height: Math.min(700, window.innerHeight - 64)},
       window: {title: title ?? browserName(kind)}
     });
-    Object.assign(this, {actor, kind, onSelect, onCreate, onAdded});
+    Object.assign(this, {actor, kind, onSelect, onCreate, onAdded, filterRow, selectionOnly});
     this.filters = new Map(type ? [["type", type]] : []);
     this.sources = new Set();
     this.page = 0;
@@ -166,8 +167,11 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   findMatches() {
+    const excluded = excludedSettingItems();
     const active = this.definitions.filter(field => this.filters.has(field.key) && this.fieldVisible(field));
-    this.results = this.rows.filter(row => (!this.sources.size || this.sources.has(row.source)) && this.matchName(row.name)
+    this.results = this.rows.filter(row => (game.user.isGM || !excluded.has(row.uuid))
+      && (!this.sources.size || this.sources.has(row.source)) && this.matchName(row.name)
+      && (!this.filterRow || this.filterRow(row))
       && active.every(field => matchesItemFacet(row.facets, field, this.filters.get(field.key))));
   }
 
@@ -219,7 +223,8 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     this.page = Math.min(Math.max(0, this.page), pages - 1);
     const includeFilters = !options.parts || options.parts.includes("filters");
     const sources = includeFilters ? [...(this.availableSources ?? [])].map(([key, name]) => ({key, name, checked: this.sources.has(key)})) : [];
-    return {...data, loading: this.loading, query: this.query, sources, failed: [...this.failed].join(", "),
+    const excluded = excludedSettingItems();
+    return {...data, canCreate: !this.selectionOnly || !!this.onCreate, loading: this.loading, query: this.query, sources, failed: [...this.failed].join(", "),
       facets: includeFilters ? this.definitions.map(field => {
         const current = this.filters.get(field.key);
         const bulk = field.mode === "bulk";
@@ -229,6 +234,7 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
           flagInput: field.mode === "flags", value,
           options: field.mode === "select" ? (this.optionsByField?.get(field.key) ?? []).map(option => ({...option, selected: option.key === current})) : []};
       }) : [], rows: this.results.slice(this.page * PAGE_SIZE, (this.page + 1) * PAGE_SIZE).map(row => ({...row,
+        excluded: excluded.has(row.uuid), dragType: this.selectionOnly || excluded.has(row.uuid) ? null : row.dragType,
         badge: this.kind === "gear" ? typeName(row.facets.type) : this.kind === "power" ? displayValue("rank", row.facets.rank, []) : ""})),
       count: this.results.length, page: this.page + 1, pages, previous: this.page > 0, next: this.page < pages - 1,
       createLabel: label(`New_${this.kind}`)};
@@ -307,7 +313,7 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
   async useRow(target, preview) {
     if (this.busy || !this.actor.isOwner) return;
     const row = this.byUuid?.get(target.closest("[data-uuid]")?.dataset.uuid);
-    if (!row) return;
+    if (!row || (!preview || !game.user.isGM) && !inSetting(row.uuid)) return;
     this.busy = true;
     try {
       if (row.status) {

@@ -10,7 +10,7 @@
         {{#if label}}<h3>{{label}}</h3>{{/if}}
         <ol class="unmarked-list">
           {{#each rows}}
-            <li class="sbs-row" data-name="{{name}}">
+            <li class="sbs-row {{#if excluded}}sbs-setting-excluded{{/if}}" data-name="{{name}}">
               {{#if canStar}}<a role="button" tabindex="0" class="sbs-star" data-action="star" data-key="{{key}}" aria-label="{{#if starred}}Unstar{{else}}Star{{/if}} {{name}}" aria-pressed="{{starred}}" title="{{#if starred}}Unstar{{else}}Star{{/if}}"><i class="{{#if starred}}fa-solid{{else}}fa-regular{{/if}} fa-star" inert></i></a>{{/if}}
               <button type="button" class="sbs-choice" data-action="choose" data-key="{{key}}">{{#if img}}<img src="{{img}}" alt="">{{/if}}<span>{{name}}</span>{{#if detail}}<small>{{detail}}</small>{{/if}}</button>
               {{#if @root.canPreview}}<button type="button" class="icon fa-solid fa-eye sbs-preview-choice" data-action="preview" data-key="{{key}}" aria-label="Open {{name}}" data-tooltip="Open {{name}}"></button>{{/if}}

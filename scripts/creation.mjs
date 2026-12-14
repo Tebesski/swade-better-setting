@@ -157,6 +157,9 @@ export function initializeDraftSheet() {
     async _onRender(context, options) {
       await super._onRender(context, options);
       this.element.querySelector('[data-action="inlineDelete"]')?.remove();
+      if (this.addLabel && this.document.type === "skill") {
+        this.element.querySelector('[name="system.isCoreSkill"]')?.closest(".form-group")?.remove();
+      }
       // Effects have their own feature editor, with an actor rather than an item as their parent.
       for (const control of this.element.querySelectorAll('[data-tab="effects"]')) control.hidden = true;
       const content = this.element.querySelector(".window-content");
@@ -165,7 +168,7 @@ export function initializeDraftSheet() {
         footer.className = "sbs-npc-item-footer";
         footer.innerHTML = this.editing
           ? `<button type="button" data-action="addDraft"><i class="fa-solid fa-floppy-disk" inert></i> ${sbsI18n("swade-better-setting.UI.SaveChanges_35322b5bb5")}</button>`
-          : `<button type="button" data-action="addDraft"><i class="fa-solid fa-plus" inert></i> ${sbsI18n("swade-better-setting.UI.AddtoNPC_c4003b5d45")}</button>`;
+          : `<button type="button" data-action="addDraft"><i class="fa-solid fa-plus" inert></i> ${foundry.utils.escapeHTML(this.addLabel ?? sbsI18n("swade-better-setting.UI.AddtoNPC_c4003b5d45"))}</button>`;
         content.append(footer);
       }
     }
@@ -187,7 +190,7 @@ export function initializeDraftSheet() {
   };
 }
 
-export async function openNPCFeatureDraft(type, onAdd, source) {
+export async function openNPCFeatureDraft(type, onAdd, source, {addLabel} = {}) {
   const effect = type === "effect";
   const DocumentClass = effect ? CONFIG.ActiveEffect.documentClass : CONFIG.Item.documentClass;
   const parent = effect ? new CONFIG.Actor.documentClass({name: sbsI18n("swade-better-setting.UI.NPCdraft_c09fec0cfc"), type: "npc"}) : undefined;
@@ -198,6 +201,7 @@ export async function openNPCFeatureDraft(type, onAdd, source) {
   const sheet = new Sheet({document: draft});
   sheet.editing = !!source;
   sheet.onAdd = onAdd;
+  sheet.addLabel = addLabel;
   keepDraftLocal(draft, sheet);
   return sheet.render({force: true});
 }

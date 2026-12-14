@@ -1,6 +1,7 @@
 import {boundedRead} from "./bestiary-catalog.mjs";
 import {isBasicSwadePack, visibleBrowserEffect} from "./compendium-sources.mjs";
 import {browserIndexFields, EFFECT_TEMPLATE, itemFacets, typeMatches} from "./item-browser-data.mjs";
+import {PACK_ID} from "./skills.mjs";
 
 const TEMPLATES = "swade-better-templates";
 const EFFECTS = "swade-better-effects";
@@ -58,7 +59,7 @@ export async function loadItemCatalog(kind, {world, conditions, active, onError}
   };
   const visible = doc => doc.testUserPermission(game.user, "OBSERVER");
   let processed = 0;
-  for (const item of game.items) {
+  for (const item of kind === "skill" ? [] : game.items) {
     if (++processed % 256 === 0) {
       await yieldToUI();
       if (!active()) return {rows, tiers};
@@ -86,8 +87,9 @@ export async function loadItemCatalog(kind, {world, conditions, active, onError}
       for (const item of actor.items) collect(item, item.uuid, "world", world);
     }
   }
-  const packs = browserSources().filter(pack => kind === "effect" || !pack.indexed || pack.index.some(entry =>
-    kind === "gear" ? typeMatches(entry, kind) : entry.type === kind || !entry.type));
+  const packs = browserSources().filter(pack => kind === "skill" ? pack.collection === PACK_ID
+    : kind === "effect" || !pack.indexed || pack.index.some(entry =>
+      kind === "gear" ? typeMatches(entry, kind) : entry.type === kind || !entry.type));
   // Render the window before starting I/O. Each batch gives the UI and other
   // browsers an opportunity to run, and closing the window stops new reads.
   for (let i = 0; i < packs.length && active(); i += 4) {
