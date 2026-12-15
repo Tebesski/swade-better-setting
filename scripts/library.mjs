@@ -1,9 +1,11 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID, PACK_ID, PACK_NAME, normalizeName, seedSkills, skillData} from "./skills.mjs";
+import {boundedRead} from "./bestiary-catalog.mjs";
 
 let initialization;
 let writes = Promise.resolve();
 const skillReads = new WeakMap();
+const indexReads = new WeakMap();
 export const isPrimaryGM = () => game.users.activeGM?.id === game.user.id;
 export const getPack = () => game.packs.get(PACK_ID);
 
@@ -37,10 +39,34 @@ async function initialize() {
   return pack;
 }
 
-export async function librarySkills() {
+async function libraryPack() {
   await initializeLibrary();
   const pack = getPack();
   if (!pack) throw new Error(sbsI18n("swade-better-setting.UI.AGMmustjoinonceto_1154b937b4"));
+  return pack;
+}
+
+export async function librarySkillIndex() {
+  const pack = await libraryPack();
+  let pending = indexReads.get(pack);
+  if (!pending) {
+    pending = boundedRead(() => pack.getIndex({fields: ["type", "system.isCoreSkill"]}))
+      .then(index => index.filter(entry => entry.type === "skill" && !pack.invalidDocumentIds?.has(entry._id)))
+      .finally(() => indexReads.delete(pack));
+    indexReads.set(pack, pending);
+  }
+  return pending;
+}
+
+export async function librarySkill(id) {
+  const pack = getPack();
+  if (!pack) return null;
+  const item = pack.get(id) ?? await boundedRead(() => pack.getDocument(id));
+  return item?.type === "skill" ? item : null;
+}
+
+export async function librarySkills() {
+  const pack = await libraryPack();
   // Reuse Foundry's live document cache, not fresh database copies on every
   // picker refresh. Only fetch missing entries, sharing concurrent reads.
   let pending = skillReads.get(pack);

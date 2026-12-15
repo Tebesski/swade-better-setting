@@ -1,7 +1,68 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {canAdvanceAttribute, creationDefaults, fitsGrant, projectTraitDie, rankAt, skillAdvanceCost,
-  skillCost, startingBudget, unmetEdgeRequirements} from "../scripts/advancement-rules.mjs";
+import {advancementDieLimit, advancementPath, ancestrySkillMaximum, canAdvanceAttribute, creationDefaults, fitsGrant, formatTraitDie, isAdvancementDraftUpdate, projectTraitDie,
+  rankAt, skillAdvanceCost, skillAdvancementDieLimit, skillCost, startingBudget, unmetEdgeRequirements, withinAdvancementDieLimit} from "../scripts/advancement-rules.mjs";
+
+test("only standalone draft updates can skip combat and party recalculations", () => {
+  const draft = {id: "initial"};
+  const change = {flags: {"swade-better-setting": {characterAdvancement: {draft}}}, _stats: {modifiedTime: 100}};
+  assert.equal(isAdvancementDraftUpdate(change), true);
+  assert.equal(isAdvancementDraftUpdate({[`${advancementPath}.draft`]: draft, "_stats.modifiedTime": 100}), true);
+  assert.equal(isAdvancementDraftUpdate({...change, system: {attributes: {strength: {die: {sides: 6}}}}}), false);
+  assert.equal(isAdvancementDraftUpdate({flags: {"swade-better-setting": {characterAdvancement: {draft: null, history: []}}}}), false);
+  assert.equal(isAdvancementDraftUpdate({flags: {...change.flags, other: {active: true}}}), false);
+});
+
+test("free starting dice are excluded and custom creation costs apply per purchased step", () => {
+  const extraPoint = {mode: "adjust", amount: 1};
+  const fixed = {mode: "fixed", amount: 3};
+  assert.equal(skillCost(6, 10, 8, extraPoint), 5);
+  assert.equal(skillCost(6, 10, 8, fixed), 6);
+  assert.equal(skillCost(0, 6, 4, {mode: "adjust", amount: -1}), 1);
+  const budget = startingBudget({
+    rules: creationDefaults, hindrances: [], paidEdges: 0,
+    attributes: [{base: 6, value: 6, cost: extraPoint}, {base: 4, value: 8, cost: extraPoint}],
+    skills: [{base: 6, value: 6, linked: 4, cost: fixed}, {base: 4, value: 6, linked: 4, cost: fixed}]
+  });
+  assert.equal(budget.attributeUsed, 4);
+  assert.equal(budget.skillUsed, 3);
+  assert.equal(budget.hindranceUsed, 0);
+});
+
+test("Any one skill grants the higher limit exclusively to the chosen skill", () => {
+  const limits = {anyOneSkill: 16};
+  const notice = {name: "Notice"};
+  const fighting = {name: "Fighting"};
+  const available = skillAdvancementDieLimit(limits, notice, 12, 0);
+  assert.equal(available.max, 12);
+  assert.equal(available.anyOneMax, 16);
+  assert.equal(skillAdvancementDieLimit(limits, notice, 12, 0, "notice").max, 16);
+  const other = skillAdvancementDieLimit(limits, fighting, 12, 0, "notice");
+  assert.equal(other.max, 12);
+  assert.equal(other.anyOneMax, undefined);
+  assert.equal(skillAdvancementDieLimit({...limits, skills: 18}, notice, 12, 0).anyOneMax, undefined);
+});
+
+test("Advancer can step beyond d12 with a warning threshold from the ancestry", () => {
+  const ordinary = advancementDieLimit(12, 12);
+  assert.equal(withinAdvancementDieLimit(ordinary, 14), true);
+  assert.ok(14 > ordinary.max);
+  const allowed = advancementDieLimit(14, 12);
+  assert.equal(withinAdvancementDieLimit(allowed, 14), true);
+  assert.equal(14 > allowed.max, false);
+  assert.equal(withinAdvancementDieLimit(allowed, 16), true);
+  assert.ok(16 > allowed.max);
+  assert.equal(withinAdvancementDieLimit(advancementDieLimit(8, 8), 10), false);
+  assert.equal(formatTraitDie(projectTraitDie(16, {sides: 12}, {sides: 12})), "d12+2");
+});
+
+test("ancestry skill limits follow the skill ID and preserve the default for other skills", () => {
+  const limits = {skills: 10, skillLimits: [{key: "fighting", name: "Fighting", max: 14}, {key: "local-lore", max: 6}]};
+  assert.equal(ancestrySkillMaximum(limits, {name: "Renamed", system: {swid: "fighting"}}), 14);
+  assert.equal(ancestrySkillMaximum(limits, {name: "Local Lore", system: {swid: "none"}}), 6);
+  assert.equal(ancestrySkillMaximum(limits, {name: "Notice"}), 10);
+  assert.equal(ancestrySkillMaximum({}, {name: "Notice"}), 12);
+});
 
 test("projected dice show ancestry and effect bonuses without changing purchased ratings", () => {
   const base = {sides: 4, modifier: 0};

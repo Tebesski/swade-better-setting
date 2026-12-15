@@ -42,8 +42,10 @@ async function openAvailability() {
   const pending = new Map(), cache = new Map();
   let kind, rows = [], loading = false, failed = false, shown = 0, request = 0, dialog;
   const excluded = excludedSettingItems();
-  const matches = () => rows.filter(row => (!source.value || row.source === source.value)
-    && normalizeName(row.name).includes(normalizeName(query.value)));
+  const matches = () => {
+    const key = normalizeName(query.value), pack = source.value;
+    return rows.filter(row => (!pack || row.source === pack) && row.searchName.includes(key));
+  };
   const checked = uuid => pending.get(uuid) ?? !excluded.has(uuid);
   const draw = () => {
     const filtered = matches();
@@ -81,9 +83,10 @@ async function openAvailability() {
         const result = await loadItemCatalog(next, {world: l("World"), conditions: l("Conditions"),
           active: () => job === request && dialog?.rendered, onError: () => { partial = true; }});
         if (job !== request || !dialog?.rendered) return;
-        rows = result.rows.sort((a, b) => a.name.localeCompare(b.name));
+        rows = result.rows.sort((a, b) => a.name.localeCompare(b.name))
+          .map(row => ({...row, searchName: normalizeName(row.name)}));
         failed = partial;
-        cache.set(next, {rows, failed});
+        if (!failed) cache.set(next, {rows, failed});
       }
       for (const [key, name] of new Map(rows.map(row => [row.source, row.sourceName]))) source.append(option(key, name));
     } catch (error) { if (job === request) { failed = true; console.warn(MODULE_ID, error); } }

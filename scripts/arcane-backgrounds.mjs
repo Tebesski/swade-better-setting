@@ -15,10 +15,11 @@ function legacyFields(description) {
 export function arcaneBackground(edge) {
   if (edge?.type !== "edge" || !edge.system?.isArcaneBackground) return null;
   const stored = edge.flags?.[MODULE_ID]?.arcaneBackground;
-  const defaults = legacyFields(edge.system.description);
-  const pool = key => Number.isSafeInteger(stored?.[key]) && stored[key] >= 0 ? stored[key] : defaults[key];
+  let legacy;
+  const fallback = key => (legacy ??= legacyFields(edge.system.description))[key];
+  const pool = key => Number.isSafeInteger(stored?.[key]) && stored[key] >= 0 ? stored[key] : fallback(key);
   const name = edge.name.replace(/[.\[\]{}]/g, " ").trim();
-  return {trait: String(stored?.trait ?? defaults.trait).trim(), noPowerPoints: stored?.noPowerPoints === true,
+  return {trait: String(stored?.trait ?? fallback("trait")).trim(), noPowerPoints: stored?.noPowerPoints === true,
     powerPoints: pool("powerPoints"), powers: pool("powers"), configured: !!stored,
     entryName: !name || ["general", "__proto__", "constructor", "prototype"].includes(name.toLowerCase()) ? l("ArcaneBackground") : name};
 }

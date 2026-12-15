@@ -9,11 +9,11 @@ const api = id => {
   return module?.active ? module.api : undefined;
 };
 
-export async function addEffectToActor(actor, effect) {
+export async function addEffectToActor(actor, effect, {authored = false} = {}) {
   if (!actor.isOwner) throw new Error(label("CannotEdit"));
   const template = effect.documentName === "Item" && effect.type === EFFECT_TEMPLATE;
   if (!template && effect.documentName !== "ActiveEffect") throw new Error(label("Unavailable"));
-  if (!visibleBrowserEffect(effect)) throw new Error(label("Unavailable"));
+  if (!authored && !visibleBrowserEffect(effect)) throw new Error(label("Unavailable"));
   const apply = api("swade-better-effects")?.applyEffectTemplate;
   if (apply) {
     // An embedded compendium UUID is async-only, but SWADE looks up effect

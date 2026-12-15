@@ -29,7 +29,7 @@
             <strong>{{title}}</strong>
             {{#if select}}
               <select data-facet="{{key}}">
-                <option value="">{{localize "swade-better-setting.ItemBrowser.Any"}}</option>
+                {{#unless required}}<option value="">{{localize "swade-better-setting.ItemBrowser.Any"}}</option>{{/unless}}
                 {{#each options}}<option value="{{key}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}
               </select>
             {{else}}

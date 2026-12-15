@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {BestiaryCatalog, catalogRow} from "../scripts/bestiary-catalog.mjs";
 import {hasWoundAdjustment, inWoundRange} from "../scripts/bestiary-data.mjs";
-import {loadItemCatalog} from "../scripts/item-browser-catalog.mjs";
-import {matchesItemFacet, parseBulkBound} from "../scripts/item-browser-data.mjs";
+import {invalidateItemCatalogPack, loadItemCatalog} from "../scripts/item-browser-catalog.mjs";
+import {browserIndexFields, itemFacets, matchesItemFacet, parseBulkBound} from "../scripts/item-browser-data.mjs";
 import {itemChoices} from "../scripts/npc-catalog.mjs";
 
 test("authored Bestiary filters use index projections, including item effects and additional stats", async () => {
@@ -176,6 +176,52 @@ test("item browser preserves cached sources and projects live effect statuses", 
   assert.deepEqual(rows.map(row => [row.name, row.facets.flag]), [
     ["Live effect", ["shaken"]], ["Indexed effect", ["vulnerable"]]
   ]);
+});
+
+test("advancement catalogs reuse pack rows and refresh permissions, world items, and changed packs", async t => {
+  const {game, CONFIG} = globalThis;
+  t.after(() => Object.assign(globalThis, {game, CONFIG}));
+  let indexReads = 0, projected = 0, accessible = true;
+  const index = new Map([["edge", {_id: "edge", type: "edge", name: "Pack Edge"}]]);
+  const pack = {documentName: "Item", collection: "world.edges", title: "Edges", index,
+    testUserPermission: () => accessible,
+    getUuid: id => { projected++; return `Compendium.world.edges.Item.${id}`; },
+    getIndex: async () => { indexReads++; return index; }};
+  const local = {type: "edge", name: "Local Edge", uuid: "Item.edge", testUserPermission: () => true};
+  globalThis.CONFIG = {SWADE: {ranks: ["Novice", "Seasoned", "Veteran", "Heroic", "Legendary"]}};
+  globalThis.game = {modules: new Map(), user: {}, packs: [pack], items: [local], i18n: {localize: key => key}};
+  const names = async () => (await loadItemCatalog("edge", {world: "World", active: () => true,
+    onError: (_pack, error) => { throw error; }})).rows.map(row => row.name);
+  assert.deepEqual(await names(), ["Local Edge", "Pack Edge"]);
+  local.name = "Updated Local Edge";
+  assert.deepEqual(await names(), ["Updated Local Edge", "Pack Edge"]);
+  assert.deepEqual([indexReads, projected], [1, 1]);
+  index.set("edge", {_id: "edge", type: "edge", name: "Updated Pack Edge"});
+  invalidateItemCatalogPack(pack);
+  assert.deepEqual(await names(), ["Updated Local Edge", "Updated Pack Edge"]);
+  assert.deepEqual([indexReads, projected], [2, 2]);
+  accessible = false;
+  assert.deepEqual(await names(), ["Updated Local Edge"]);
+});
+
+test("Edge rank filters include lower ranks and Edges without a rank requirement", () => {
+  const field = {key: "edgeRank", mode: "select"};
+  const edge = requirements => itemFacets({type: "edge", system: {requirements}}, "edge");
+  const novice = edge([{type: "rank", value: 0}]);
+  const veteran = edge([{type: "attribute", value: 6}, {type: "rank", value: 2}]);
+  const unranked = edge([{type: "attribute", value: 6}]);
+  const legacy = edge({value: "SWADE.Rank.Seasoned, Agility d6"});
+  assert.ok(browserIndexFields("edge").includes("system.requirements"));
+  assert.deepEqual([unranked, novice, veteran, legacy].map(facets => matchesItemFacet(facets, field, "1")), [true, true, false, true]);
+  assert.equal(matchesItemFacet(legacy, field, "0"), false);
+  assert.equal(matchesItemFacet(veteran, field, "2"), true);
+});
+
+test("Advancer power rank is a ceiling while the regular browser can select an exact rank", () => {
+  const powers = ["Novice", "SWADE.Rank.Seasoned", "Vétéran"].map(rank => itemFacets({type: "power", system: {rank}}, "power",
+    {rankNames: ["Novice", "Aguerri", "Vétéran"]}));
+  assert.deepEqual(powers.map(power => matchesItemFacet(power, {key: "powerRank"}, "1")), [true, true, false]);
+  assert.deepEqual(powers.map(power => matchesItemFacet(power, {key: "rank"}, "vétéran")), [false, false, true]);
 });
 
 test("item browser Bulk bounds accept Light and zero distinctly", () => {

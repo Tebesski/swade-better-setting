@@ -8,10 +8,19 @@ const fields = {
 
 const hints = [
   ["templates.region", /\b(?:blast template|cone template|template|difficult (?:ground|terrain)|region)\b/i],
+  ["templates.opposition", /\b(?:evades?|evasion|opposed roll|casting result)\b/i],
   ["powers.modifiers", /\bmodifiers?:|\([+−-]\d+(?:\s*\/\s*[+−-]?\d+)*\)/i],
   ["powers.effects", /\b(?:on a raise|with a raise|apply (?:the |an? )?effect)\b/i],
   ["effects.rules", /\b(?:opposed|resistance roll|modifier|penalty|bonus)\b/i],
   ["inventory.bulk", /\bbulk\b/i],
+  ["inventory.footprint", /\b(?:footprint|grid size|equipment slot)\b/i],
+  ["combat.attachments", /\b(?:attachment|mounting slot|underbarrel)\b/i],
+  ["combat.ammunition", /\b(?:ammunition|ammo|magazine|charge pack|shotgun)\b/i],
+  ["combat.reach", /\b(?:melee reach|first strike|withdraw from combat)\b/i],
+  ["money.purchase-tier", /\b(?:purchase tier|bargain(?:ing)?|upkeep)\b/i],
+  ["setting.ancestry-grants", /\b(?:ancestry|(?:start|begin)(?:s)? with (?:a |an |d\d+)|free edge|(?:costs?|spend) two points per die)\b/i],
+  ["setting.ancestry-limits", /\b(?:maximum (?:increases|die)|racial maximum|die limit|d12\s*\+\s*\d+)\b/i],
+  ["setting.arcane-background", /\b(?:arcane background|starting powers|starting power points)\b/i],
   ["usables.use", /\b(?:charges?|doses?|consum(?:e|ed|able)|recharge)\b/i],
   ["swade.grant", /\b(?:grants? (?:an? |the )?(?:edge|skill|hindrance)|innate skills?)\b/i]
 ];
@@ -37,6 +46,26 @@ export function configuredOptions(doc) {
   const charges = doc.system?.charges;
   const actions = Object.values(doc.system?.actions?.additional ?? {});
   const result = {};
+  const setting = doc.flags?.["swade-better-setting"];
+  const ancestryGrants = setting?.advancementGrants;
+  if (doc.type === "ancestry" && (Array.isArray(ancestryGrants) || setting?.advancementLimits)) {
+    const summary = ({type, name, options, target, sides, skill, source, native, mode, amount, coreBonus}) => ({
+      type, name, target, sides, skill: skill?.name, item: source?.name ?? native?.name, mode, amount, coreBonus,
+      ...(Array.isArray(options) && {choices: options.slice(0, 8).map(option => ({
+        name: option?.name, grants: Array.isArray(option?.grants) ? option.grants.filter(Boolean).slice(0, 8).map(summary) : undefined
+      }))})
+    });
+    const limits = setting.advancementLimits;
+    result.ancestry = {
+      grants: Array.isArray(ancestryGrants) ? ancestryGrants.filter(Boolean).slice(0, 12).map(summary) : undefined,
+      limits: limits && {...limits, skillLimits: Array.isArray(limits.skillLimits)
+        ? limits.skillLimits.filter(Boolean).slice(0, 12).map(({key, name, max}) => ({key, name, max})) : undefined}
+    };
+  }
+  if (doc.system?.isArcaneBackground && setting?.arcaneBackground) {
+    const {trait, powers, powerPoints, noPowerPoints} = setting.arcaneBackground;
+    result.arcaneBackground = {trait, powers, powerPoints, noPowerPoints};
+  }
   if (Array.isArray(powers?.powerModifiers) && powers.powerModifiers.length) {
     result.modifiers = powers.powerModifiers.slice(0, 12).map(modifier => ({
       name: modifier.name,

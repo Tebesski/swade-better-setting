@@ -3,6 +3,7 @@ import {MODULE_ID} from "./skills.mjs";
 import {wrapMethod} from "./integrations.mjs";
 import {moduleScriptBase} from "./module-imports.mjs";
 import {strengthShortfall} from "./minimum-strength.mjs";
+import {isAdvancementDraftUpdate} from "./advancement-rules.mjs";
 
 const ARMOR_SETTING = "armorStrengthPenalties";
 const ENCUMBRANCE_SETTING = "effectEncumbrance";
@@ -240,9 +241,10 @@ export function installEncumbrance() {
     activeGM = nextGM;
   });
   Hooks.on("createActor", actor => scheduleActorAndTokens(actor));
-  Hooks.on("updateActor", (actor, changes) => scheduleActorAndTokens(actor, {
-    recalculate: foundry.utils.hasProperty(changes, "system.attributes.strength")
-  }));
+  Hooks.on("updateActor", (actor, changes) => {
+    if (isAdvancementDraftUpdate(changes)) return;
+    scheduleActorAndTokens(actor, {recalculate: foundry.utils.hasProperty(changes, "system.attributes.strength")});
+  });
   Hooks.on("createToken", token => schedule(token.actor));
   Hooks.on("updateToken", (token, changes) => {
     if (Object.keys(changes).some(key => !["_id", "x", "y", "rotation"].includes(key))) schedule(token.actor);

@@ -15,6 +15,7 @@ import {registerPartyVaults} from "./party-vaults.mjs";
 import {installRollLayout} from "./roll-layout.mjs";
 import {installImprovisedWeapons, openInventoryItemBuilder} from "./improvised-weapons.mjs";
 import {openItemBrowser} from "./item-browser.mjs";
+import {invalidateItemCatalogPack} from "./item-browser-catalog.mjs";
 import {installActorItemBrowsers} from "./actor-item-browsers.mjs";
 import {installActorTokenDrops} from "./token-drops.mjs";
 import {installChatLayout} from "./chat-layout.mjs";
@@ -93,6 +94,7 @@ function applySceneControlsLayout(enabled) {
 }
 
 Hooks.once("setup", () => {
+  Hooks.on("updateCompendium", invalidateItemCatalogPack);
   applySceneControlsLayout(game.settings.get(MODULE_ID, "compactSceneControls"));
   // Chat history renders before ready, so its layout hooks must already exist.
   installChatLayout();

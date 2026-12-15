@@ -1,5 +1,6 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID, normalizeName} from "./skills.mjs";
+import {isAdvancementDraftUpdate} from "./advancement-rules.mjs";
 import {ChoicePicker} from "./picker.mjs";
 import {depositPartyMoney, partyMoney, preparePartyStash} from "./party-stash.mjs";
 import {installPartyVaultPermissions, isPartyVault, isVaultFor, prepareVaults, renderPartyGrid, vaultActions} from "./party-vaults.mjs";
@@ -458,7 +459,10 @@ export function installPartySheet() {
     for (const app of openParties) app.refreshInventory();
   });
   const refresh = actor => { if (actor) for (const app of openParties) app.refreshMember(actor.uuid); };
-  for (const hook of ["updateActor", "deleteActor"]) Hooks.on(hook, refresh);
+  Hooks.on("updateActor", (actor, changes) => {
+    if (!isAdvancementDraftUpdate(changes)) refresh(actor);
+  });
+  Hooks.on("deleteActor", refresh);
   for (const hook of ["createItem", "updateItem", "deleteItem", "createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
     Hooks.on(hook, doc => refresh(doc.actor));
   }

@@ -3,16 +3,22 @@ import {existsSync, readFileSync, renameSync, rmSync, writeFileSync} from "node:
 import {resolve} from "node:path";
 import {indexMarkdown, searchRows} from "./markdown.mjs";
 import {configuredOptions, nativeStats} from "./preview.mjs";
+import {validateAncestry} from "./ancestry.mjs";
 
 export const readJSON = path => JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
 
 const capabilities = readJSON(new URL("./capabilities.json", import.meta.url));
 const parts = new Map(capabilities.map(recipe => [recipe.id, recipe.fields.map(field => field.split("."))]));
+const patterns = new Map(capabilities.filter(recipe => recipe.pattern).map(recipe => [recipe.id, new RegExp(recipe.pattern, "i")]));
+const modules = new Set(capabilities.map(recipe => recipe.module).filter(id => id !== "foundry" && id !== "swade"));
 const allMechanics = row => [...new Set([...row.mechanics, ...(row.embeddedMechanics ?? [])])];
 export {capabilities};
 
-function valueAt(value, path) {
-  return path.reduce((parent, key) => parent?.[key], value);
+function matchesField(value, path, accepts, index = 0) {
+  if (index === path.length) return accepts(value);
+  const key = path[index];
+  if (key === "*") return Array.isArray(value) && value.some(entry => matchesField(entry, path, accepts, index + 1));
+  return matchesField(value?.[key], path, accepts, index + 1);
 }
 
 function configured(value) {
@@ -24,7 +30,13 @@ function configured(value) {
 function configuredMechanics(doc) {
   return capabilities.filter(recipe => {
     if (recipe.match && ![recipe.match].flat().includes(doc.type)) return false;
-    return parts.get(recipe.id).some(path => configured(valueAt(doc, path)));
+    if (recipe.id === "setting.ancestry-limits" && configured(doc.flags?.["swade-better-setting"]?.advancementLimits)) return true;
+    if (recipe.requires && !Object.entries(recipe.requires).every(([field, expected]) =>
+      matchesField(doc, field.split("."), value => value === expected))) return false;
+    const pattern = patterns.get(recipe.id);
+    const accepts = recipe.values ? value => recipe.values.includes(value)
+      : pattern ? value => typeof value === "string" && pattern.test(value) : configured;
+    return parts.get(recipe.id).some(path => matchesField(doc, path, accepts));
   }).map(recipe => recipe.id);
 }
 
@@ -64,15 +76,28 @@ export function inspectSetting(manifest, packs, config) {
   const optional = new Set((config.optionalModules ?? []));
   const undeclared = new Set();
   const prefix = `Compendium.${manifest.id}.`;
+  function recordModule(module) {
+    if ((module.startsWith("swade-") || modules.has(module)) && module !== manifest.id && !required.has(module) && !optional.has(module))
+      undeclared.add(module);
+  }
+  function inspectSource(source, mechanics) {
+    for (const module of Object.keys(source.flags ?? {})) recordModule(module);
+    if (typeof source.type === "string" && source.type.includes(".")) recordModule(source.type.split(".")[0]);
+    if (!mechanics) return;
+    for (const id of configuredMechanics(source)) mechanics.add(id);
+    for (const effect of source.effects ?? []) inspectSource(effect, mechanics);
+  }
   for (const row of rows) {
     const {doc, parent, uuid} = row;
     if (!doc._id || byUuid.has(uuid)) issues.push(`Missing or duplicate document ID: ${uuid}`);
     byUuid.set(uuid, row);
     row.mechanics = configuredMechanics(doc);
-    for (const module of Object.keys(doc.flags ?? {})) {
-      if (module.startsWith("swade-") && module !== manifest.id && !required.has(module) && !optional.has(module)) undeclared.add(module);
+    inspectSource(doc);
+    validateAncestry(doc, issue => issues.push(`${row.pack}/${row.name}: ${issue}`),
+      source => inspectSource(source, row.embeddedMechanics ??= new Set()));
+    for (let ancestor = parent; ancestor; ancestor = ancestor.parent) {
+      for (const mechanic of allMechanics(row)) (ancestor.embeddedMechanics ??= new Set()).add(mechanic);
     }
-    if (parent) for (const mechanic of row.mechanics) (parent.embeddedMechanics ??= new Set()).add(mechanic);
   }
   const docs = rows.filter(row => !row.parent && row.kind !== "Folder");
   for (const row of docs) {
@@ -80,7 +105,7 @@ export function inspectSetting(manifest, packs, config) {
     ownReferences(row.doc, prefix, found);
     for (const uuid of found) if (!byUuid.has(uuid)) issues.push(`${row.pack}/${row.name} links to missing ${uuid}`);
   }
-  for (const module of undeclared) issues.push(`Uses flags from ${module} without declaring it required or optional.`);
+  for (const module of undeclared) issues.push(`Uses flags or document types from ${module} without declaring it required or optional.`);
 
   const decisions = config.decisions ?? [];
   const ids = new Set();
@@ -139,7 +164,7 @@ export function formatReport(manifest, result, config, {preview = false, earlier
     "",
     ...earlier,
     "", "## Validation", "",
-    ...(issues.length ? issues.map(issue => `- ${issue}`) : ["Local compendium IDs, references and declared flag modules passed."]),
+    ...(issues.length ? issues.map(issue => `- ${issue}`) : ["Local compendium IDs, references, supported ancestry grants, and dependencies passed."]),
     "", "## Configured mechanics by document", "",
     "A document without detected fields may still be handled by setting scripts. Rule decisions and the linked audits document those workflows.",
     "| Compendium | Document | Configured mechanics |", "| --- | --- | --- |",
@@ -197,6 +222,7 @@ export function inspectDocuments(manifest, packs, config, query) {
     const mechanics = new Set();
     function collect(child) {
       for (const id of configuredMechanics(child)) mechanics.add(id);
+      validateAncestry(child, () => {}, collect);
       for (const item of child.items ?? []) collect(item);
       for (const effect of child.effects ?? []) collect(effect);
     }

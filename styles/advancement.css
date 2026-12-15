@@ -7,6 +7,7 @@
   padding: 6px 4px 10px;
 }
 .sbs-advancement button, .sbs-adv-menu button { transition: none; }
+.sbs-adv-section-group { display: contents; }
 .sbs-adv-section {
   border: 1px solid var(--sbs-adv-border, var(--color-border-light-primary));
   border-radius: 5px;
@@ -27,11 +28,66 @@
 .sbs-adv-section[open] > summary { border-bottom: 1px solid var(--sbs-adv-border); }
 .sbs-adv-body { padding: 8px; display: grid; gap: 7px; }
 .sbs-adv-body p, .sbs-adv-body ul, .sbs-adv-body dl { margin-block: 0; }
+.sbs-adv-history-controls { justify-content: flex-end; }
+.sbs-advancement .sbs-adv-history-item {
+  display: inline-flex; align-items: center; vertical-align: middle; gap: .3rem;
+  width: auto; max-width: 100%; min-height: 0; height: auto; padding: 0; text-align: start;
+  border: 0; background: none; color: inherit; font: inherit; text-decoration: underline;
+  text-underline-offset: .15em;
+}
+.sbs-adv-history-item > .sbs-adv-item-icon { margin: 0; }
+.sbs-adv-history-item > span { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-decoration: underline; }
+.sbs-adv-gm-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sbs-adv-note-field { display: grid; gap: .35rem; }
 .sbs-adv-starting-budget { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .sbs-adv-starting-budget .sbs-adv-badge { margin-inline-start: 0; }
 .sbs-adv-budget-warning { display: flex; align-items: center; gap: .25rem; }
 .sbs-adv-points { font-size: .92em; }
 .sbs-adv-hindrance-rules { padding-inline-start: 1.2rem; }
+.sbs-ancestry-properties { padding-inline: .65rem; }
+.swade-item-sheet .sbs-ancestry-properties.active > .sbe-tags-field { order: -1; padding-inline: 0; }
+.sbs-ancestry-grants {
+  --sbs-adv-border: var(--color-border-light-primary, #847b70);
+  --sbs-adv-fill: color-mix(in srgb, currentColor 5%, transparent);
+  display: grid;
+  gap: .45rem;
+  margin-block: .5rem;
+  min-width: 0;
+}
+.sbs-ancestry-grant-buttons { display: grid; gap: .35rem; }
+.sbs-ancestry-grants :is(.sbs-adv-body, .sbs-adv-section) { min-width: 0; }
+.sbs-ancestry-grants button { transition: none; }
+.sbs-ancestry-grant-buttons > .sbs-adv-actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: stretch;
+}
+.sbs-ancestry-grant-buttons > .sbs-adv-actions > button {
+  width: 100%; min-width: 0; height: auto; min-height: var(--input-height, 2rem);
+  padding: .25rem; gap: .25rem; white-space: normal; line-height: 1.2; font-size: .9em;
+}
+.sbs-ancestry-grant-buttons button > span { overflow-wrap: anywhere; }
+.sbs-ancestry-grants .sbs-adv-section summary > span { overflow-wrap: anywhere; }
+.sbs-ancestry-grants .sbs-adv-section .sbs-adv-section > summary { background: transparent; }
+.sbs-ancestry-grant-row { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; min-width: 0; }
+.sbs-ancestry-grant-row > :is(select, button) { width: auto; max-width: 100%; }
+.sbs-ancestry-grant-row > [data-ancestry-grant="remove"] { margin-inline-start: auto; flex: none; }
+.sbs-ancestry-grant-row input[type="number"] { width: 4.5rem; }
+.sbs-ancestry-grant-drop {
+  flex: 1 1 10rem; min-width: 0; min-height: var(--input-height, 2rem);
+  display: flex; align-items: center; padding-inline: .4rem;
+  border: 1px dashed var(--sbs-adv-border, var(--color-border-light-primary)); border-radius: 4px;
+}
+.sbs-ancestry-grant-link {
+  display: flex; justify-content: flex-start; gap: .4rem; min-width: 0; width: 100%;
+  padding: .15rem 0; border: 0; background: transparent; text-align: start;
+}
+.sbs-ancestry-grant-link > img { width: 1.5rem; height: 1.5rem; object-fit: cover; flex: none; }
+.sbs-ancestry-grant-link > span {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sbs-ancestry-option[aria-pressed="true"] { border-color: var(--color-warm-2); font-weight: bold; }
 .sbs-adv-badge {
   display: inline-block;
   box-sizing: border-box;
@@ -77,13 +133,28 @@
 .sbs-adv-actions input[type="number"] { width: 4rem; }
 .sbs-adv-actions label { display: flex; align-items: center; gap: .4rem; }
 .sbs-adv-footer { justify-content: flex-end; }
-.sbs-adv-issues { padding-inline-start: 1.1rem; }
+.sbs-adv-warnings {
+  padding: .4rem .75rem;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  text-align: center;
+}
+.sbs-adv-warnings > div { padding-block: .35rem; }
+.sbs-adv-warnings > div + div { border-top: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
+.sbs-adv-warnings p, .sbs-adv-warnings ul { margin: .2rem 0 0; }
+.sbs-adv-warnings ul { display: inline-block; padding-inline-start: 1.25rem; text-align: start; }
+.sbs-adv-warnings strong { display: block; }
 .sbs-adv-picks { display: grid; gap: 4px; }
 .sbs-adv-picks li { justify-content: space-between; border-bottom: 1px solid var(--sbs-adv-fill); padding-block: 2px; }
+.sbs-adv-item-icon { width: 1.4rem; height: 1.4rem; flex: none; object-fit: contain; vertical-align: middle; margin-inline-end: .3rem; }
+.sbs-adv-item-label { display: inline-flex; align-items: center; min-width: 0; }
+.sbs-adv-body .sbs-adv-ancestry-grants { list-style: none; padding-inline-start: 0; }
 .sbs-adv-picks label { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; }
 .sbs-adv-grant { justify-content: space-between; flex-wrap: wrap; }
 .sbs-adv-ancestry { flex-wrap: wrap; }
-.sbs-adv-ancestry > [data-adv="ancestries"] { flex: 1; justify-content: flex-start; }
+.sbs-adv-ancestry > [data-adv="ancestries"] { flex: 0 1 auto; width: auto; justify-content: flex-start; }
+.sbs-adv-ancestry > .sbs-adv-ancestry-info { flex: none; width: auto; }
+.sbs-adv-ancestry-info > i { margin: 0; }
 .sbs-adv-ancestry-menu {
   flex: 0 0 100%; border: 1px solid var(--sbs-adv-border); border-radius: 5px; padding: 6px; background: var(--sbs-adv-fill);
 }

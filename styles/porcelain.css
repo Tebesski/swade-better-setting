@@ -220,6 +220,16 @@
     cursor: var(--cursor-text);
   }
 
+  /* Foundry's pressed cursor writes inline styles during the click.
+     ProseMirror can restore the old selection when it sees those mutations. */
+  & .editor-content.ProseMirror[contenteditable="true"] {
+    cursor: var(--sbs-cursor-text-icon) 11 11, auto;
+
+    & :where(:not([contenteditable="false"], [contenteditable="false"] *)) {
+      cursor: inherit;
+    }
+  }
+
   & .cm-content { caret-color: var(--sbs-ink); }
 
   & :is(.sort-handle, .sbp-modifier-drag, .sbt-modifier-drag, .sbt-dock-grip) {

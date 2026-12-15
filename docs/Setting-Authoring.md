@@ -11,6 +11,7 @@ From Better Setting’s root, run `node tools/setting-authoring.mjs` with one of
 | `preview swade-allods "<Setting rules.md>" "Impede"` | Read one rule, see the existing item's configured stats and options, compare explicit rule fields, and retrieve relevant capabilities and prior decisions. |
 | `rules "<Setting rules.md>" "Impede" --body` | Find matching headings, line ranges, and short excerpts. Skip `--body` to get a compact index. |
 | `capabilities "difficult ground"` | Find matching fields and a worked example. The tool reports the installed module version when available. |
+| `capabilities --all` | List the complete catalog, including runtime workflows and world settings. Use keywords for a smaller result. |
 | `inspect swade-allods "Impede"` | Find the generated document’s UUID, configured mechanics, and recorded rule decisions. |
 | `check swade-allods` | Check generated IDs, references within the setting’s compendiums, declared flag dependencies, and rule decision records. Exit with an error if a check fails. |
 | `report swade-allods` | Update the setting’s `AUTOMATION-REPORT.md` from source without touching its compendium databases. |
@@ -20,7 +21,49 @@ From Better Setting’s root, run `node tools/setting-authoring.mjs` with one of
 
 Both settings are connected. Allods builds its source in memory for these commands. Pro-Bending generates the current content in memory, including the roster, without rewriting `content/packs.json`. Normal compendium builds refresh the report once pack installation succeeds. Continue using the project’s existing Foundry tests for end-to-end behavior.
 
-Start with `preview` when the task names an item or rule. If several headings match, rerun it with `--line N` using the heading line listed in the output. Compare duplicate or variant items by their UUID before choosing one to edit. A source field can have the same meaning as a differently represented Foundry field, such as a range stored as an attribute formula. The preview flags that for review and surfaces passages that indicate a player or GM choice. It compares explicitly labeled modifier costs with options in the selected setting. When using rules from a different setting, verify which source governs before treating a difference as a bug. Review the original passage and active mechanics before assigning a status in the report.
+Start with `preview` when the task names an item or rule. If several headings match, rerun it with `--line N` using the heading line listed in the output. Compare duplicate or variant items by their UUID before choosing one to edit. A source field can have the same meaning as a differently represented Foundry field, such as a range stored as an attribute formula. The preview flags that for review and surfaces passages that indicate a player or GM choice. It compares explicitly labeled modifier costs with options in the selected setting, and summarizes authored ancestry choices, starting dice, costs, limits, and Arcane Background fields without dumping document snapshots. Review the original passage and active mechanics before assigning a status.
+
+## Authoring ancestry and advancement
+
+Use `flags.swade-better-setting.advancementGrants` on an ancestry. Give every grant a stable unique ID. Each `choice` needs two or more named options. Give the options permanent IDs so their selection can be saved in an Initial Advance. Options can bundle multiple grants.
+
+```json
+{
+  "advancementGrants": [
+    {
+      "id": "versatility",
+      "type": "choice",
+      "name": "Versatility",
+      "options": [
+        {"id": "edge", "name": "An Edge", "grants": [{"id": "free-edge", "type": "chooseEdge"}]},
+        {"id": "skills", "name": "Two skills", "grants": [
+          {"id": "skill-one", "type": "chooseSkill", "coreBonus": true},
+          {"id": "skill-two", "type": "chooseSkill", "coreBonus": true}
+        ]}
+      ]
+    }
+  ]
+}
+```
+
+Fixed item grants use `type: "item"`, `documentName: "Item"` or `"ActiveEffect"`, and a Foundry document snapshot in `source`. Set a starting skill with a `skill` record containing its `key` (SWID, or its normalized skill identifier), `name`, and `source` snapshot. A starting attribute grant looks like `{"id":"strong","type":"attribute","target":"strength","sides":6}`. Starting dice are free. A cost modifier such as `{"id":"slow-learner","type":"cost","target":"smarts","mode":"adjust","amount":1}` adds a point to each purchased Smarts step during Initial Advance. Set `mode: "fixed"` to override the full step cost, and use `target: "skill"` plus the skill’s identity for a named skill. A cost modifier does not define a later Rank restriction.
+
+Add `limit` rows under `advancementGrants` for ancestry-wide caps or inside a choice option for option-specific caps. The editor imports older `advancementLimits` records. It also moves SWADE ancestry item grants into `item` rows with a `native` reference that carries the UUID and any grant mutation. SWADE stores d12+1 as `14`. `anyOneSkill` gives a single player-selected skill an increased limit. For Arcane Backgrounds, set `system.isArcaneBackground` and the `trait`, `powers`, `powerPoints`, and `noPowerPoints` fields under `flags.swade-better-setting.arcaneBackground`. Better Powers handles the spellcasting entry. Test Initial Advance with the chosen ancestry to confirm which option applies, that its starting dice are free, and that an eligible Edge or the requested number of distinct skills can be selected.
+
+## Module boundaries
+
+| When the rule needs | Author it in |
+| --- | --- |
+| An opposed reaction tied to the casting roll or an Evasion roll | Better Templates placement behavior. Use `@casting-trait` when the opposed TN comes from the original cast. |
+| A conditional rule, effect levels, onset, lingering, or equipment granted while an effect is active | Better Effects. Record the tags or predicates that activate the result and test both matching and nonmatching rolls. |
+| Extra damage dice from a modifier or raise | The Power option’s `changes`, or the template option for placed region damage. Check which roll the change is intended to affect. |
+| Attachment mounts, special ammunition or reach and free attacks | Better Combat and its Better Effects tags. Start with native weapon fields, then configure the attachment slot or matching supply code. |
+| Footprints, equipment slots, containers or natural weapons | Grid Inventory item configuration. Verify routing and fit using the live grid. |
+| Custom hit locations or called-shot gear | Better Called Shots item or actor data. |
+| Purchase tiers or trackable resources | Better Money item tiers and world economy settings, or Resources & Reputation world trackers. Record required world setup in the setting audit. |
+| Chases, Dramatic Tasks and HUD behavior | Better Subsystems scene controls and SWADE HUD runtime entry points. Verify the authored documents through those entry points. |
+
+Entries with an empty `fields` list describe tools or world setup. The report’s document inventory only marks capabilities it can detect in persisted source data. A detected field still needs a rule decision and a play test before its mechanic can be called automated.
 
 ## Record an iteration
 

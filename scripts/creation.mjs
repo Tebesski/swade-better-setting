@@ -69,6 +69,22 @@ export function initializeDraftSheet() {
       await super._onRender(context, options);
       const content = this.element.querySelector(".sheet-content");
       if (!content || content.querySelector(".sbs-add-skill")) return;
+      const description = content.querySelector('prose-mirror[name="system.description"]');
+      description?.addEventListener("close", async () => {
+        // Foundry restores the preview from the last render. The draft stays open
+        // so that saving the editor leaves the rest of the form intact.
+        const value = description.value;
+        const preview = description.querySelector(".editor-content");
+        if (!preview) return;
+        try {
+          const enriched = await foundry.applications.ux.TextEditor.implementation.enrichHTML(foundry.utils.cleanHTML(value ?? ""), {
+            relativeTo: this.document, rollData: this.document.getRollData(), secrets: this.document.isOwner
+          });
+          if (description.isConnected && !description.open && description.value === value) preview.innerHTML = enriched;
+        } catch (error) {
+          console.warn(`${MODULE_ID} | Skill description`, error);
+        }
+      });
       const core = content.querySelector('[name="system.isCoreSkill"]')?.closest(".form-group");
       if (this.targetActor && core) {
         const row = document.createElement("div");
@@ -141,6 +157,7 @@ export function initializeDraftSheet() {
           ui.notifications.info(sbsI18n("swade-better-setting.UI.SkilladdedItscompendiumcopywill_d71be77f34"));
         }
         await this.close();
+        await this.onSaved?.(created);
         if (this.targetActor) await created.sheet?.render({force: true});
         return {created};
       } catch (error) {
@@ -206,7 +223,7 @@ export async function openNPCFeatureDraft(type, onAdd, source, {addLabel} = {}) 
   return sheet.render({force: true});
 }
 
-export async function createSkill({actor, data = {}} = {}) {
+export async function createSkill({actor, data = {}, onSaved} = {}) {
   if (!actor) await librarySkills();
   if (actor ? !actor.isOwner : !game.user.isGM || getPack()?.locked) {
     throw new Error(sbsI18n("swade-better-setting.UI.Youdonothavepermissionto_0507b593fc"));
@@ -218,6 +235,7 @@ export async function createSkill({actor, data = {}} = {}) {
   const sheet = new DraftSheet({document: draft});
   keepDraftLocal(draft, sheet);
   sheet.targetActor = actor;
+  sheet.onSaved = onSaved;
   await sheet.render({force: true});
   return sheet;
 }

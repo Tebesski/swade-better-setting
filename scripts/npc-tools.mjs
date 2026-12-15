@@ -6,6 +6,7 @@ import {MAX_FORECAST_COMBATANTS} from "./encounter-forecast.mjs";
 import {cancelEncounterForecast, requestEncounterForecast} from "./encounter-job.mjs";
 import {MODULE_ID} from "./skills.mjs";
 import {wrapMethod} from "./integrations.mjs";
+import {isAdvancementDraftUpdate} from "./advancement-rules.mjs";
 
 function encounterSnapshot(actor, rating) {
   const {profile} = rating.profile ? rating : actorCombatProfile(actor);
@@ -307,14 +308,17 @@ export function installNPCTools() {
     // Changes to the base Actor can also affect its unlinked tokens.
     if (!actor.isToken && game.combats) for (const combat of game.combats) {
       for (const combatant of combat.combatants) {
+        if (combatant.token?.actorId !== actor.id) continue;
         const synthetic = combatant.actor;
-        if (combatant.token?.actorId === actor.id && synthetic !== actor) ratings.delete(synthetic);
+        if (synthetic !== actor) ratings.delete(synthetic);
       }
     }
-    if (isTracked(combatant => combatant.actor === actor
-      || !actor.isToken && combatant.token?.actorId === actor.id)) refresh();
+    if (isTracked(combatant => !actor.isToken && combatant.token?.actorId === actor.id
+      || combatant.actor === actor)) refresh();
   };
-  Hooks.on("updateActor", actorChanged);
+  Hooks.on("updateActor", (actor, changes) => {
+    if (!isAdvancementDraftUpdate(changes)) actorChanged(actor);
+  });
   for (const hook of ["createItem", "updateItem", "deleteItem", "createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
     Hooks.on(hook, document => actorChanged(document.actor));
   }

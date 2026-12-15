@@ -10,6 +10,7 @@ import {EFFECTS, attackTags} from "./npc-data.mjs";
 import {CASTING_RULES, readCasting} from "./npc-forge-options.mjs";
 import {validEntryName} from "./npc-casting.mjs";
 import {renderSizeReference} from "./npc-size.mjs";
+import {advancementGrantFlag, linkedAncestryGrant, nativeAncestryGrants} from "./ancestry-grant-data.mjs";
 
 const {ApplicationV2, HandlebarsApplicationMixin, DialogV2} = foundry.applications.api;
 const ANCESTRY_FLAG = "ancestralTrait";
@@ -62,7 +63,7 @@ export async function prepareAncestry(ancestry) {
   const visited = new Set([ancestry.uuid]);
   async function visit(parent) {
     const children = [];
-    const grants = parent.system.grants ?? [];
+    const grants = parent.type === "ancestry" ? nativeAncestryGrants(parent) : parent.system.grants ?? [];
     const resolved = await Promise.all(grants.map(async grant => {
       if (!grant.uuid || visited.has(grant.uuid)) return null;
       visited.add(grant.uuid);
@@ -165,7 +166,7 @@ export class AncestryEditor extends HandlebarsApplicationMixin(ApplicationV2) {
       tags: [].concat(source?.flags?.[EFFECTS]?.tags ?? []).join(", "),
       threshold: source?.system.threshold ?? 2, traits, ranges: options.ranges ?? {}, anomalyChance: options.anomalyChance ?? 0,
       sizeWounds: options.sizeWounds !== false, casting: options.casting ?? [], tables: options.tables ?? [],
-      grants: (source?.system.grants ?? []).map(grant => {
+      grants: (source ? nativeAncestryGrants(source) : []).map(grant => {
         const stored = ancestryGrantSettings(options, grant.uuid);
         const document = foundry.utils.fromUuidSync(grant.uuid, {strict: false});
         return {...grant, ...stored, type: stored.type ?? document?.type, points: storedGrant(points, grant.uuid) ?? 0,
@@ -367,12 +368,17 @@ export class AncestryEditor extends HandlebarsApplicationMixin(ApplicationV2) {
     if (grants.some(grant => grant.damage && !Roll.validate(grant.damage))) throw new Error(sbsI18n("swade-better-setting.UI.Enteravaliddamageformulafor_80fce9a54f"));
     const copy = !this.item?.isOwner || this.item.inCompendium;
     const original = this.item?.toObject();
+    const saved = original?.flags?.[MODULE_ID]?.[advancementGrantFlag] ?? [];
+    const linked = new Map(saved.filter(row => row.native?.uuid).map(row => [row.native.uuid, row.id]));
+    const advancementGrants = [...saved.filter(row => !row.native?.uuid),
+      ...grants.map(grant => linkedAncestryGrant(this.nativeGrant(grant), linked.get(grant.uuid) ?? id()))];
     const data = {...(original ? skillData(original) : {}), name, img, type: "ancestry",
       system: {...original?.system, source, description, threshold, swid: original?.system.swid || slug(name),
-        grants: grants.map(grant => this.nativeGrant(grant))},
+        grants: []},
       effects: [...(original?.effects ?? []).filter(effect => !effect.flags?.[MODULE_ID]?.[ANCESTRY_FLAG]), ...traits.map(ancestryTraitEffect)],
       flags: {...original?.flags, [EFFECTS]: {...original?.flags?.[EFFECTS], tags: attackTags(tags, game.modules.get(EFFECTS)?.api)},
-        [MODULE_ID]: {...original?.flags?.[MODULE_ID], ancestryGrantPoints: Object.fromEntries(grants.map(grant => [grantKey(grant.uuid), grant.points])),
+        [MODULE_ID]: {...original?.flags?.[MODULE_ID], [advancementGrantFlag]: advancementGrants,
+          ancestryGrantPoints: Object.fromEntries(grants.map(grant => [grantKey(grant.uuid), grant.points])),
           [FORGE]: {ranges, anomalyChance, sizeWounds, casting, tables,
             grants: Object.fromEntries(grants.map(({uuid, name, img, points, mutation, ...settings}) => [grantKey(uuid), settings]))}}}};
     this.saving = true;

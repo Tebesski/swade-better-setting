@@ -1,4 +1,5 @@
 import {normalizeName} from "./skills.mjs";
+import {rankRequirement} from "./advancement-rules.mjs";
 
 export const EFFECT_TEMPLATE = "swade-better-effects.effect";
 const EFFECTS = "swade-better-effects";
@@ -13,7 +14,7 @@ export function parseBulkBound(value) {
   return Number.isSafeInteger(bound) ? bound : null;
 }
 const STATS = {
-  edge: ["category"],
+  edge: ["category", "requirements"],
   hindrance: ["severity", "major"],
   ability: ["subtype"],
   gear: ["category", "price", "weight", "locations", "isHeavyArmor", "isNaturalArmor", "minStr", "damage", "isHeavyWeapon",
@@ -61,18 +62,26 @@ function browseBulk(record, weightUnit) {
   return number(value, pounds < 0.1 ? 0 : pounds < 5 ? 0.1 : Math.ceil(pounds / 10));
 }
 
-export function itemFacets(record, kind, {tiers = [], bulkValue, weightUnit, reachFromFlags, normalizeFlags = tags => tags.map(flagKey).filter(Boolean)} = {}) {
+export function itemFacets(record, kind, {tiers = [], bulkValue, weightUnit, reachFromFlags, rankNames = [],
+  normalizeFlags = tags => tags.map(flagKey).filter(Boolean)} = {}) {
   const system = record.system ?? {};
   const flags = record.flags?.[EFFECTS] ?? {};
   const blocked = new Set(normalizeFlags(list(flags.excludedTags)));
   const tags = normalizeFlags([...list(flags.tags), ...list(record.statuses)]).filter(flag => !blocked.has(flag));
   const facets = {flag: tags, type: record.type};
-  if (kind === "edge") facets.category = system.category;
+  if (kind === "edge") {
+    const requirements = system.requirements;
+    const ranks = typeof requirements?.value === "string" ? requirements.value.split(",")
+      : Object.values(requirements ?? {}).filter(requirement => requirement?.type === "rank").map(requirement => requirement.value);
+    const highest = ranks.reduce((rank, value) => Math.max(rank, rankRequirement(value, rankNames)), -1);
+    Object.assign(facets, {category: system.category, edgeRank: highest < 0 ? null : highest});
+  }
   if (kind === "hindrance") facets.severity = system.severity ?? (system.major ? "major" : "minor");
   if (kind === "action") facets.trait = [...new Set([system.actions?.trait, ...Object.values(system.actions?.additional ?? {})
     .map(action => action?.override)].map(value => value?.trim()).filter(Boolean))];
   if (kind === "power") Object.assign(facets, {
-    rank: normalizeName(system.rank), range: system.range, duration: system.duration, damage: system.damage,
+    rank: normalizeName(system.rank), powerRank: rankRequirement(system.rank, rankNames),
+    range: system.range, duration: system.duration, damage: system.damage,
     ap: number(system.ap, 0), pp: number(system.pp, 0),
     template: [...new Set([...values(system.templates), ...values(record.flags?.["swade-better-templates"]?.templates),
       ...list(record.flags?.["swade-better-templates"]?.automation?.shapes)])]
@@ -98,6 +107,7 @@ export function itemFacets(record, kind, {tiers = [], bulkValue, weightUnit, rea
 
 export function matchesItemFacet(facets, field, filter) {
   const value = facets[field.key];
+  if (field.key === "edgeRank" || field.key === "powerRank") return value == null || value <= Number(filter);
   if (field.mode === "number" || field.mode === "bulk") {
     return value != null && (filter.min == null || value >= filter.min) && (filter.max == null || value <= filter.max);
   }

@@ -1,6 +1,6 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID, normalizeName} from "./skills.mjs";
-import {getPack, librarySkills} from "./library.mjs";
+import {getPack, librarySkill, librarySkillIndex} from "./library.mjs";
 import {excludedSettingItems, inSetting} from "./setting-availability.mjs";
 
 const {ApplicationV2, HandlebarsApplicationMixin} = foundry.applications.api;
@@ -133,34 +133,39 @@ export class SkillPicker extends ChoicePicker {
       createSkill: async function () { await this.onCreate?.(); },
       editSkill: function (_event, target) { return this.openSkillSheet(target.dataset.key); },
       deleteSkill: async function (_event, target) {
-        const item = (await this.skills()).find(item => item.id === target.dataset.key);
+        const item = await librarySkill(target.dataset.key);
         await item?.deleteDialog();
         await this.render();
       }
     }
   };
   get favoriteFlag() { return this.mode === "traits" ? "traitFavorites" : "skillFavorites"; }
-  async skills() { return librarySkills(); }
   async openSkillSheet(id) {
-    // Foundry applies updates to the cached document, not the copies returned by getDocuments().
-    const item = await getPack()?.getDocument(id);
-    if (item?.type === "skill") return item.sheet.render({force: true});
+    const item = await librarySkill(id);
+    return item?.sheet.render({force: true});
   }
   async _prepareContext(options) {
     const context = await super._prepareContext(options);
     const favorites = new Set(game.user.getFlag(MODULE_ID, this.favoriteFlag) ?? []);
     let notice;
-    const available = await this.skills().catch(error => {
+    const available = await librarySkillIndex().catch(error => {
       notice = error.message;
       console.warn(`${MODULE_ID} | Skill picker`, error);
       return [];
     });
     const excluded = excludedSettingItems();
-    const skills = available.filter(item => game.user.isGM || !excluded.has(item.uuid)).map(item => ({
-      key: item.id, uuid: item.uuid, favoriteKey: `skill:${item.id}`, name: item.name, img: item.img,
-      excluded: excluded.has(item.uuid),
-      detail: item.system.isCoreSkill ? sbsI18n("swade-better-setting.UI.Core_70ea1983c9") : "", core: item.system.isCoreSkill, kind: "skill"
-    }));
+    const pack = getPack();
+    const coreLabel = sbsI18n("swade-better-setting.UI.Core_70ea1983c9");
+    const skills = [];
+    for (const item of available) {
+      const uuid = item.uuid ?? pack.getUuid(item._id);
+      const blocked = excluded.has(uuid);
+      if (blocked && !game.user.isGM) continue;
+      const core = !!item.system?.isCoreSkill;
+      skills.push({key: item._id, uuid, favoriteKey: `skill:${item._id}`, name: item.name, img: item.img,
+        excluded: blocked, detail: core ? coreLabel : "", core, kind: "skill"});
+    }
+    skills.sort((a, b) => a.name.localeCompare(b.name));
     const attributes = this.mode === "traits" ? Object.entries(CONFIG.SWADE.attributes).map(([key, attr]) => ({
       key: `attribute:${key}`, favoriteKey: `attribute:${key}`, name: game.i18n.localize(attr.long), kind: "attribute",
       includeLinkedSkills: this.includeLinkedSkills, linkedSkills: this.linkedAttributes.has(key)
@@ -178,13 +183,14 @@ export class SkillPicker extends ChoicePicker {
   }
   async _onRender(context, options) {
     await super._onRender(context, options);
-    for (const control of this.element.querySelectorAll('.sbs-choice[data-action="choose"]')) {
-      const entry = this.entries.find(item => item.key === control.dataset.key);
-      if (entry?.kind !== "skill") continue;
-      control.addEventListener("contextmenu", event => {
+    if (!this.element.dataset.sbsSkillContext) {
+      this.element.dataset.sbsSkillContext = "true";
+      this.element.addEventListener("contextmenu", event => {
+        const control = event.target.closest('.sbs-choice[data-action="choose"]');
+        if (!control || control.dataset.key.startsWith("attribute:")) return;
         event.preventDefault();
         event.stopPropagation();
-        void this.openSkillSheet(entry.key).catch(error => ui.notifications.error(error.message));
+        void this.openSkillSheet(control.dataset.key).catch(error => ui.notifications.error(error.message));
       });
     }
     for (const checkbox of this.element.querySelectorAll("[data-linked-attribute]")) {

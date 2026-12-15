@@ -59,6 +59,61 @@ test("preview flags changed costs and judgment calls and leaves duplicate target
   assert.equal(ambiguous.candidates.length, 2);
 });
 
+test("ancestry summaries and reports understand player choices, creation costs, and nested grant dependencies", () => {
+  const manifest = {id: "swade-fixture", title: "Fixture", packs: [{name: "ancestries", type: "Item"}],
+    relationships: {requires: [{id: "swade-better-setting"}]}};
+  const source = {name: "Spiked Harness", type: "swade-better-combat.attachment",
+    flags: {"swade-better-combat": {attachment: {slot: "harness"}}}};
+  const ancestry = {_id: "one", name: "Test ancestry", type: "ancestry", flags: {"swade-better-setting": {
+    advancementLimits: {strength: 14},
+    advancementGrants: [
+      {id: "strong", type: "attribute", target: "strength", sides: 6},
+      {id: "learner", type: "cost", target: "smarts", mode: "adjust", amount: 1},
+      {id: "choice", type: "choice", options: [
+        {id: "edge", name: "An Edge", grants: [{id: "free-edge", type: "chooseEdge"}]},
+        {id: "skills", name: "Skills and gear", grants: [
+          {id: "first", type: "chooseSkill", coreBonus: true},
+          {id: "gear", type: "item", documentName: "Item", source}
+        ]}
+      ]}
+    ]
+  }}};
+  const packs = {ancestries: [ancestry]};
+  assert.match(inspectSetting(manifest, packs, {}).issues.join(" "), /swade-better-combat/);
+  const accepted = inspectSetting(manifest, packs, {optionalModules: ["swade-better-combat"]});
+  assert.deepEqual(accepted.issues, []);
+  assert.ok(accepted.docs[0].embeddedMechanics.has("combat.attachments"));
+  assert.ok(accepted.docs[0].mechanics.includes("setting.ancestry-limits"));
+  const [result] = inspectDocuments(manifest, packs, {}, "Test ancestry").results;
+  assert.equal(result.options.ancestry.grants[1].amount, 1);
+  assert.equal(result.options.ancestry.grants[2].choices[1].grants[1].item, source.name);
+  assert.ok(!JSON.stringify(result.options).includes("swade-better-combat"));
+  const settings = ancestry.flags["swade-better-setting"];
+  delete settings.advancementLimits;
+  const options = settings.advancementGrants[2].options;
+  options[0].grants.push({id: "limit", type: "limit", target: "strength", sides: 14});
+  assert.ok(inspectSetting(manifest, packs, {}).docs[0].mechanics.includes("setting.ancestry-limits"));
+  options.pop();
+  assert.match(inspectSetting(manifest, packs, {}).issues.join(" "), /at least two options/);
+});
+
+test("behavior key matching distinguishes template opposition, power damage, and weapon reach", () => {
+  const manifest = {id: "swade-fixture", packs: [{name: "items", type: "Item"}]};
+  const template = {automation: {enabled: true, behaviors: [{type: "opposedRoll"}]}};
+  const power = {_id: "one", name: "Fixture Power", type: "power", flags: {
+    "swade-better-templates": template,
+    "swade-better-powers": {powerModifiers: [{name: "Damaging", options: [{cost: 1, changes: [{type: "addDamageDice"}]}]}]}
+  }};
+  const weapon = {_id: "two", name: "Fixture Spear", type: "weapon", flags: {"swade-better-effects": {tags: ["reach-1"]}}};
+  let result = inspectSetting(manifest, {items: [power, weapon]}, {});
+  assert.ok(result.docs[0].mechanics.includes("templates.opposition"));
+  assert.ok(result.docs[0].mechanics.includes("powers.damage-behaviors"));
+  assert.ok(result.docs[1].mechanics.includes("combat.reach"));
+  template.automation.enabled = false;
+  result = inspectSetting(manifest, {items: [power]}, {});
+  assert.ok(!result.docs[0].mechanics.includes("templates.opposition"));
+});
+
 test("new setting snapshots preserve item IDs across renames and serialize embedded Foundry records", () => {
   const pack = {name: "gear", type: "Item"};
   const manifest = {id: "my-setting", packs: [pack]};

@@ -17,7 +17,7 @@ const typeName = type => localize(CONFIG.Item.typeLabels[type] ?? `TYPES.Item.${
 const addon = id => game.modules.get(id)?.api;
 const report = error => ui.notifications.error(error.message);
 const fields = {
-  edge: [["category", "Category"]],
+  edge: [["category", "Category"], ["edgeRank", "MaximumRank"]],
   hindrance: [["severity", "Severity"]],
   ability: [],
   effect: [],
@@ -76,7 +76,7 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
       clear: function () {
         for (const input of this.parts.filters.querySelectorAll("input, select")) {
           if (input.type === "checkbox") input.checked = false;
-          else input.value = "";
+          else input.value = input.dataset.facet === "powerRank" ? String(this.maxRank) : "";
         }
         this.parts.filters.querySelectorAll("[data-source-option]").forEach(row => { row.hidden = false; });
         clearTimeout(this.searchTimer);
@@ -93,13 +93,15 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     results: {template: `modules/${MODULE_ID}/templates/item-browser-results.hbs`, scrollable: [".sbs-bestiary-list"]}
   };
 
-  constructor(actor, kind, {type, title, onSelect, onCreate, onAdded, filterRow, selectionOnly = false} = {}) {
+  constructor(actor, kind, {type, maxRank, title, onSelect, onCreate, onAdded, filterRow, selectionOnly = false} = {}) {
     super({
       position: {width: Math.min(940, window.innerWidth - 32), height: Math.min(700, window.innerHeight - 64)},
       window: {title: title ?? browserName(kind)}
     });
-    Object.assign(this, {actor, kind, onSelect, onCreate, onAdded, filterRow, selectionOnly});
+    Object.assign(this, {actor, kind, maxRank, onSelect, onCreate, onAdded, filterRow, selectionOnly});
     this.filters = new Map(type ? [["type", type]] : []);
+    if (kind === "edge" && maxRank != null) this.filters.set("edgeRank", String(maxRank));
+    if (kind === "power" && maxRank != null) this.filters.set("powerRank", String(maxRank));
     this.sources = new Set();
     this.page = 0;
     this.loading = true;
@@ -108,7 +110,8 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     this.matchName = npcNameSearch("");
     this.failed = new Set();
     this.definitions = [["flag", "Flags", "flags"], ...fields[kind]].map(([key, title, mode = "select", types]) =>
-      ({key, title: label(title), mode, types: types?.split(" ")}));
+      key === "rank" && maxRank != null ? {key: "powerRank", title: label("MaximumRank"), mode, required: true}
+        : {key, title: label(title), mode, types: types?.split(" ")});
     this.collectOptions(new Intl.Collator(game.i18n.lang));
   }
 
@@ -164,6 +167,10 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     }
     this.optionsByField = new Map([...choices].map(([key, values]) =>
       [key, [...values].sort((a, b) => collator.compare(a[1], b[1])).map(([key, name]) => ({key, name}))]));
+    if (this.kind === "edge") this.optionsByField.set("edgeRank", CONFIG.SWADE.ranks.map((key, index) =>
+      ({key: String(index), name: localize(key)})));
+    if (this.kind === "power" && this.maxRank != null) this.optionsByField.set("powerRank", CONFIG.SWADE.ranks.slice(0, this.maxRank + 1)
+      .map((key, index) => ({key: String(index), name: localize(key)})));
   }
 
   findMatches() {

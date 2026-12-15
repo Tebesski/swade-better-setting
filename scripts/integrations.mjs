@@ -1,7 +1,7 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {excludedSettingItems} from "./setting-availability.mjs";
 import {MODULE_ID, PACK_ID, legacyParrySkill, normalizeName, skillData, withCoreSkills} from "./skills.mjs";
-import {getPack, isPrimaryGM, librarySkills, storeSkill} from "./library.mjs";
+import {getPack, isPrimaryGM, librarySkill, librarySkills, storeSkill} from "./library.mjs";
 import {createSkill} from "./creation.mjs";
 import {SkillPicker} from "./picker.mjs";
 const actorSkillPickers = new Map();
@@ -19,7 +19,7 @@ export function openActorSkills(actor) {
   }
   const picker = new SkillPicker({actor, onCreate: () => createSkill({actor}), onSelect: async (_value, entry) => {
     if (!actor.isOwner) throw new Error(sbsI18n("swade-better-setting.UI.Youdonothavepermissionto_a08e9eb79d"));
-    const skill = (await librarySkills()).find(item => item.id === entry.key);
+    const skill = await librarySkill(entry.key);
     if (!skill) throw new Error(sbsI18n("swade-better-setting.UI.Thisskillisnolongerin_9fa36e6965"));
     if (actor.items.some(item => item.type === "skill" && (normalizeName(item.name) === normalizeName(skill.name) ||
       (skill.system.swid && item.system.swid === skill.system.swid)))) {

@@ -17,14 +17,20 @@ function settingFolder(input) {
   return existsSync(input) ? resolve(input) : resolve(modules, input);
 }
 
-function recipes(query) {
-  const {matches, results} = searchRows(capabilities, query, 12, row => `${row.id} ${row.label} ${row.guide}`);
+function recipes(terms) {
+  const query = terms.filter(term => term !== "--all").join(" ");
+  const {matches, results} = searchRows(capabilities, query, terms.includes("--all") ? capabilities.length : 12,
+    row => `${row.id} ${row.module} ${row.label} ${row.guide} ${row.fields.join(" ")}`);
   print({matches, results: results.map(installedRecipe)});
 }
 
+const versions = new Map();
 function installedRecipe(recipe) {
-  const installed = resolve(modules, recipe.module === "swade" ? "../systems/swade/system.json" : `${recipe.module}/module.json`);
-  const version = existsSync(installed) ? readJSON(installed).version : null;
+  if (!versions.has(recipe.module)) {
+    const installed = resolve(modules, recipe.module === "swade" ? "../systems/swade/system.json" : `${recipe.module}/module.json`);
+    versions.set(recipe.module, existsSync(installed) ? readJSON(installed).version : null);
+  }
+  const version = versions.get(recipe.module);
   const example = resolve(modules, recipe.example);
   const installedVersion = version?.includes("#{VERSION}#") ? "development checkout" : version;
   return {...recipe, installedVersion, example: existsSync(example) ? example : recipe.example};
@@ -98,7 +104,7 @@ try {
       const [path, ...query] = args.filter(arg => arg !== "--body");
       ruleSearch(path, query.join(" "), args.includes("--body")); break;
     }
-    case "capabilities": recipes(args.join(" ")); break;
+    case "capabilities": recipes(args); break;
     case "inspect": runBuilder("--authoring-inspect", args[0], args.slice(1).join(" ")); break;
     case "preview": preview(args[0], args[1], args.slice(2)); break;
     case "check": runBuilder("--authoring-check", args[0]); break;
@@ -142,7 +148,7 @@ try {
     default: console.log([
       "Setting authoring",
       "  rules <file.md> [title words] [--body]",
-      "  capabilities [keywords]",
+      "  capabilities [keywords] [--all]",
       "  inspect <setting> [item or compendium]",
       "  preview <setting> <file.md> [rule title] [--line N]",
       "  check <setting>",

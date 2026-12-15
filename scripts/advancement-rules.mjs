@@ -1,6 +1,19 @@
-import {normalizeName, slug} from "./skills.mjs";
+import {MODULE_ID, normalizeName, slug} from "./skills.mjs";
 
+export const advancementFlag = "characterAdvancement";
+export const advancementPath = `flags.${MODULE_ID}.${advancementFlag}`;
 export const creationDefaults = {attributes: 5, skills: 12, hindrances: 4, grants: []};
+
+export function isAdvancementDraftUpdate(changes) {
+  const keys = Object.keys(changes).filter(key => key !== "_id" && key !== "_stats" && !key.startsWith("_stats."));
+  if (keys.length !== 1) return false;
+  if (keys[0] === `${advancementPath}.draft`) return true;
+  if (keys[0] !== "flags") return false;
+  const only = (object, key) => Object.hasOwn(object ?? {}, key) && Object.keys(object).length === 1;
+  return only(changes.flags, MODULE_ID) && only(changes.flags[MODULE_ID], advancementFlag)
+    && only(changes.flags[MODULE_ID][advancementFlag], "draft");
+}
+
 export const rankAt = number => Math.min(4, Math.floor(Math.max(0, number) / 4));
 const standardRanks = ["novice", "seasoned", "veteran", "heroic", "legendary"];
 export function rankRequirement(value, names = []) {
@@ -28,19 +41,50 @@ export const skillKey = skill => {
   return id && !["none", "skill"].includes(id) ? id : slug(skill.name);
 };
 
-export function skillCost(before, after, linked) {
+export function ancestrySkillMaximum(limits, skill) {
+  return limits.skillLimits?.find(entry => entry.key === skillKey(skill))?.max || Number(limits.skills) || 12;
+}
+
+export function advancementDieLimit(configured, before, bonus = 0) {
+  return {max: Math.max(before, configured - Math.max(0, bonus)), allowsOverflow: configured >= 12};
+}
+
+export const withinAdvancementDieLimit = (row, value) => Number.isSafeInteger(value) && value >= 0 && value % 2 === 0
+  && (value <= row.max || row.allowsOverflow);
+
+export function skillAdvancementDieLimit(limits, skill, before, bonus, choice) {
+  const ordinary = ancestrySkillMaximum(limits, skill);
+  const normal = advancementDieLimit(ordinary, before, bonus);
+  const grant = Number(limits.anyOneSkill);
+  if (grant <= ordinary || grant <= 12 || !Number.isSafeInteger(grant) || grant % 2 || choice && choice !== skillKey(skill)) {
+    return {...normal, normalMax: normal.max};
+  }
+  const enhanced = advancementDieLimit(grant, before, bonus);
+  return {...(choice ? enhanced : normal), normalMax: normal.max, anyOneMax: enhanced.max};
+}
+
+export function traitStepCost(standard, cost) {
+  if (!cost) return standard;
+  return Math.max(0, cost.mode === "fixed" ? cost.amount : standard + cost.amount);
+}
+
+export function skillCost(before, after, linked, cost) {
   const from = traitStep(before), to = traitStep(after), threshold = traitStep(linked || 12);
-  return Math.max(0, to - from) + Math.max(0, to - Math.max(from, threshold));
+  const total = Math.max(0, to - from);
+  const above = Math.max(0, to - Math.max(from, threshold));
+  return (total - above) * traitStepCost(1, cost) + above * traitStepCost(2, cost);
 }
 
 export function startingBudget({rules, attributes, skills, hindrances, paidEdges}) {
-  const attributeUsed = attributes.reduce((sum, trait) => sum + traitStep(trait.value) - traitStep(4), 0);
-  const skillUsed = skills.reduce((sum, trait) => sum + skillCost(trait.base, trait.value, trait.linked), 0);
-  const points = Math.min(rules.hindrances, hindrances.reduce((sum, major) => sum + (major ? 2 : 1), 0));
+  const attributeUsed = attributes.reduce((sum, trait) => sum
+    + Math.max(0, traitStep(trait.value) - traitStep(trait.base ?? 4)) * traitStepCost(1, trait.cost), 0);
+  const skillUsed = skills.reduce((sum, trait) => sum + skillCost(trait.base, trait.value, trait.linked, trait.cost), 0);
+  const earned = hindrances.reduce((sum, major) => sum + (major ? 2 : 1), 0);
+  const points = Math.min(rules.hindrances, earned);
   const extraAttributes = Math.max(0, attributeUsed - rules.attributes);
   const extraSkills = Math.max(0, skillUsed - rules.skills);
   const hindranceUsed = extraAttributes * 2 + extraSkills + paidEdges * 2;
-  return {attributeUsed, skillUsed, extraAttributes, extraSkills, paidEdges, points, hindranceUsed, remaining: points - hindranceUsed};
+  return {attributeUsed, skillUsed, extraAttributes, extraSkills, paidEdges, earned, points, hindranceUsed, remaining: points - hindranceUsed};
 }
 
 export function canAdvanceAttribute(count, nativeAdvances) {
@@ -58,7 +102,7 @@ export function fitsGrant(item, grant) {
     normalizeName(category) === normalizeName(item.system?.category ?? item.facets?.category)));
 }
 
-export function unmetEdgeRequirements(requirements, {rank, rankNames, wildcard, attributes, skills, items, ancestry}) {
+export function unmetEdgeRequirements(requirements, {rank, rankNames, wildcard, attributes, skills, items, ancestry, exclude}) {
   const list = requirements ?? [];
   const unmet = [];
   let group = [], satisfied = false;
@@ -72,7 +116,7 @@ export function unmetEdgeRequirements(requirements, {rank, rankNames, wildcard, 
       : type === "attribute" ? (attributes[selector] ?? 0) >= die
       : type === "skill" ? (skills[selector] ?? 0) >= die
       : type === "ancestry" ? matches(ancestry)
-      : ["edge", "hindrance", "power"].includes(type) ? items.some(item => item.type === type && matches(item)
+      : ["edge", "hindrance", "power"].includes(type) ? items.some(item => item !== exclude && item.type === type && matches(item)
         && !(type === "edge" && selector === "any" && /arcane/i.test(requirement.label ?? "") && !item.system?.isArcaneBackground))
       : true;
     satisfied ||= valid;
