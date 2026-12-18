@@ -8,7 +8,8 @@ export const itemKey = item => slug(item?.system?.swid || item?.name);
 export function companionItem(item, pack) {
   if (!item) return false;
   const prefix = `Compendium.${COMPANION}.${pack ? `${pack}.` : "swade-fc-"}`;
-  const sources = [item.uuid, item._stats?.compendiumSource, item._source?._stats?.compendiumSource, item.flags?.core?.sourceId];
+  const sources = [item.uuid, item._stats?.compendiumSource, item._source?._stats?.compendiumSource, item.flags?.core?.sourceId,
+    item.flags?.[SETTING]?.powerLibrary?.originalUuid];
   return sources.some(source => typeof source === "string" && source.startsWith(prefix));
 }
 
@@ -36,6 +37,7 @@ export const hours = value => ({value, units: "hours"});
 export function powerEffect(item, {raised = false, option, target, duration = rounds(5)} = {}) {
   const key = itemKey(item);
   const tags = [key];
+  let statuses;
   let data;
   switch (key) {
     case "protection":
@@ -72,16 +74,40 @@ export function powerEffect(item, {raised = false, option, target, duration = ro
       data = {duration: {value: null, units: "rounds"}, value: raised ? -4 : -2, strong: option === "strong"};
       break;
     case "relief":
-      data = {changes: [add("system.woundsOrFatigue.ignored", raised ? 2 : 1)]};
+      if (item.flags?.[SETTING]?.powerLibrary && option !== "numb") return null;
+      data = {duration: hours(1), changes: [add("system.woundsOrFatigue.ignored", raised ? 2 : 1)]};
+      break;
+    case "entangle":
+      statuses = [raised ? "bound" : "entangled"];
+      data = {duration: {value: null, units: "rounds"}};
+      break;
+    case "confusion":
+      statuses = raised ? ["distracted", "vulnerable"] : [option === "vulnerable" ? "vulnerable" : "distracted"];
+      data = {duration: {value: 1, units: "turns", expiry: "turnEnd"}, expiresWithRecipient: true};
+      break;
+    case "beast-friend":
+    case "disguise":
+    case "speak-language":
+      data = {duration: {value: key === "beast-friend" && option === "duration" ? 30 : 10, units: "minutes"}};
+      break;
+    case "mind-link":
+      data = {duration: {value: 30, units: "minutes"}};
+      break;
+    case "intangibility":
+    case "scrying":
+      data = {};
       break;
     default:
       return null;
   }
-  return {key, retainDuration: Object.hasOwn(data, "duration"), data: fantasyEffect(item, key, {duration, tags, ...data})};
+  const effect = fantasyEffect(item, key, {duration, tags, ...data});
+  if (statuses) effect.statuses = statuses;
+  return {key, retainDuration: Object.hasOwn(data, "duration"), data: effect};
 }
 
 export const powerKeys = new Set(["protection", "fly", "darksight", "deflection", "invisibility",
   "environmental-protection", "farsight", "blind", "relief", "burrow", "wall-walker"]);
+export const libraryEffectKeys = new Set(["entangle", "confusion", "beast-friend", "disguise", "speak-language", "mind-link", "intangibility", "scrying"]);
 
 export const powerOptions = {
   fly: {name: "SwiftFlight", options: [["swift", "SwiftFlight", 5]]},

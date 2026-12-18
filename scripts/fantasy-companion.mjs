@@ -1,6 +1,6 @@
 import {t} from "./i18n.mjs";
 import {COMPANION, EFFECTS, FANTASY, SETTING, activeFantasyEffects, addModifier, additionalRecipientCosts, armorInterference,
-  companionItem, doubleShotUses, fantasyEffect, findRule, hours, itemKey, powerEffect, powerKeys, powerOptions, shieldSize, slug} from "./fantasy-companion-data.mjs";
+  companionItem, doubleShotUses, fantasyEffect, findRule, hours, itemKey, libraryEffectKeys, powerEffect, powerKeys, powerOptions, shieldSize, slug} from "./fantasy-companion-data.mjs";
 
 const text = (key, data) => t(`${SETTING}.Fantasy.${key}`, data);
 const enabled = () => game.modules.get(COMPANION)?.active && game.settings.get(SETTING, FANTASY);
@@ -28,8 +28,10 @@ export function fantasyCastingEntry(edge) {
 }
 
 export function fantasyPower(item) {
-  if (!enabled() || !companionItem(item, "swade-fc-powers") || !powerKeys.has(itemKey(item))) return null;
-  return {key: itemKey(item), effect: options => powerEffect(item, options)};
+  if (!enabled() || !companionItem(item, "swade-fc-powers")) return null;
+  const key = itemKey(item);
+  if (!powerKeys.has(key) && !(item.flags?.[SETTING]?.powerLibrary?.book === "fantasy" && libraryEffectKeys.has(key))) return null;
+  return {key, effect: options => powerEffect(item, options)};
 }
 
 export function fantasyPowerModifiers(item) {

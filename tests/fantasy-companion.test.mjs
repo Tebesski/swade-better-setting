@@ -11,6 +11,20 @@ test("recognizes the official source on compendium and imported items", () => {
   assert.equal(companionItem({...power("fly"), uuid}, "swade-fc-powers"), true);
   assert.equal(companionItem({...power("fly"), _stats: {compendiumSource: uuid}}, "swade-fc-powers"), true);
   assert.equal(companionItem({...power("fly"), uuid: "Compendium.swade-core-rules.swade-powers.Item.power"}, "swade-fc-powers"), false);
+  const flags = {"swade-better-setting": {powerLibrary: {book: "fantasy", originalUuid: uuid}}};
+  assert.equal(companionItem({...power("fly"), flags, _stats: {compendiumSource: "Compendium.world.better-setting-fantasy-powers.Item.power"}}, "swade-fc-powers"), true);
+});
+
+test("library casts apply the chosen Confusion status and earned Entangle raise", () => {
+  const confused = powerEffect(power("confusion"), {option: "vulnerable"});
+  assert.deepEqual(confused.data.statuses, ["vulnerable"]);
+  assert.equal(rule(confused).expiresWithRecipient, true);
+  assert.deepEqual(powerEffect(power("confusion"), {raised: true}).data.statuses, ["distracted", "vulnerable"]);
+  assert.deepEqual(powerEffect(power("entangle")).data.statuses, ["entangled"]);
+  const bound = powerEffect(power("entangle"), {raised: true});
+  assert.deepEqual(bound.data.statuses, ["bound"]);
+  assert.equal(bound.data.duration.value, null);
+  assert.equal(bound.retainDuration, true);
 });
 
 test("Protection chooses armor on success or Toughness on a raise", () => {

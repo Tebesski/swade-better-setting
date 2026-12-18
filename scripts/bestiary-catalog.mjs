@@ -15,6 +15,26 @@ const empty = new Map();
 const noRating = {cr: null, get coverage() { return sbsI18n("swade-better-setting.UI.Unrated_c29bb93b18"); }};
 const yieldToUI = () => new Promise(resolve => setTimeout(resolve, 0));
 
+export function bestiarySources({packs, modules, system, world, user}) {
+  const sources = packs.filter(pack => pack.visible && pack.documentName === "Actor").map(pack => {
+    const {packageType, packageName} = pack.metadata;
+    const origin = packageType === "world" ? world.title : packageType === "system" ? system.title : modules.get(packageName)?.title;
+    return {key: pack.collection, name: `${pack.title} · ${origin || packageName || pack.collection}`, pack,
+      inspectable: pack.testUserPermission(user, "OBSERVER")};
+  });
+  const counts = new Map();
+  for (const {name} of sources) counts.set(name, (counts.get(name) ?? 0) + 1);
+  for (const source of sources) if (counts.get(source.name) > 1) source.name += ` (${source.key})`;
+  return sources;
+}
+
+export async function importBestiaryNPC(actor, folder = null) {
+  if (!actor.inCompendium || !CONFIG.Actor.documentClass.canUserCreate(game.user)) return null;
+  const data = game.actors.fromCompendium(actor, {clearFolder: true, keepId: false});
+  data.folder = folder;
+  return CONFIG.Actor.documentClass.create(data, {fromCompendium: true});
+}
+
 export async function boundedRead(read, timeout = 8000) {
   let timer;
   try {
@@ -27,8 +47,9 @@ export async function boundedRead(read, timeout = 8000) {
 
 export function catalogRow(record, source) {
   const cr = record.flags?.[MODULE_ID]?.npc?.cr;
-  const inspectable = source.pack ? source.inspectable : record.testUserPermission(game.user, "OBSERVER");
-  return {source, id: record.id ?? record._id, uuid: record.uuid, name: record.name, img: record.img,
+  const inspectable = source.inspectable;
+  const id = record.id ?? record._id;
+  return {source, id, uuid: record.uuid ?? source.pack.getUuid(id), name: record.name, img: record.img,
     rank: npcRank(record), wildcard: record.isWildcard ?? !!record.system?.wildcard, inspectable,
     manual: Number.isFinite(cr) && cr >= MIN_CR ? {cr: roundCR(cr), rawCR: cr, coverage: sbsI18n("swade-better-setting.UI.Manual_b0b9fe24ff")} : null};
 }
@@ -44,12 +65,6 @@ export class BestiaryCatalog {
   }
 
   facets(row) { return this.authored.get(row.uuid); }
-
-  forget(uuid) {
-    this.authored.delete(uuid);
-    this.wounds.delete(uuid);
-    this.ratings.delete(uuid);
-  }
 
   choices(rows, group) {
     const choices = new Map();
@@ -82,7 +97,6 @@ export class BestiaryCatalog {
   documents(source, ids, active) {
     const read = async () => {
       if (!active()) return empty;
-      if (!source.pack) return new Map(ids.map(id => [id, game.actors.get(id)]));
       const docs = new Map(ids.map(id => [id, source.pack.get(id)]));
       const missing = ids.filter(id => !docs.get(id));
       if (missing.length) {
@@ -131,7 +145,7 @@ export class BestiaryCatalog {
     const load = async ([source, group]) => {
       if (!active()) return;
       let index;
-      if (source.pack && source.inspectable) {
+      if (source.inspectable) {
         if (!this.indices.has(source.pack)) this.indices.set(source.pack,
           this.index(source, [...ROW_FIELDS, ...DETAIL_FIELDS]));
         index = await this.indices.get(source.pack);
@@ -141,13 +155,12 @@ export class BestiaryCatalog {
         if (!active()) return;
         for (const row of group.slice(i, i + 128)) {
           if (cache.has(row.uuid)) continue;
-          const record = row.inspectable ? (source.pack ? index?.get(row.id) : game.actors.get(row.id)) : null;
+          const record = row.inspectable ? index?.get(row.id) : null;
           try {
             if (!woundsOnly) this.authored.set(row.uuid, record ? npcFacets(record, effectsAPI) : empty);
-            // Prepared world actors already expose the final capacity. Compendium NPCs
-            // need full preparation if capacity is missing or an effect could change it.
+            // Read prepared capacity when an effect could change the indexed value.
             const capacity = record?.system?.wounds?.max;
-            if (!this.wounds.has(row.uuid) && (!source.pack || !record || (capacity != null && !hasWoundAdjustment(record)))) {
+            if (!this.wounds.has(row.uuid) && (!record || (capacity != null && !hasWoundAdjustment(record)))) {
               this.wounds.set(row.uuid, capacity ?? null);
             }
           }

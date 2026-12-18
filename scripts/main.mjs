@@ -2,6 +2,7 @@ import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID} from "./skills.mjs";
 import {initializeLibrary, processPendingSkill, processPendingSkills} from "./library.mjs";
 import {initializeActionLibrary, libraryActions} from "./action-library.mjs";
+import {initializePowerLibraries, openPowerLibraries, registerPowerLibraries} from "./power-library.mjs";
 import {createSkill, initializeDraftSheet} from "./creation.mjs";
 import {ChoicePicker, SkillPicker} from "./picker.mjs";
 import {installCoreSkills, installSheetHooks, openActorSkills, openLibrary} from "./integrations.mjs";
@@ -18,7 +19,7 @@ import {openItemBrowser} from "./item-browser.mjs";
 import {invalidateItemCatalogPack} from "./item-browser-catalog.mjs";
 import {installActorItemBrowsers} from "./actor-item-browsers.mjs";
 import {installActorTokenDrops} from "./token-drops.mjs";
-import {installChatLayout} from "./chat-layout.mjs";
+import {installChatLayout, renderActionCard} from "./chat-layout.mjs";
 import {registerAdvancementSettings} from "./advancement-settings.mjs";
 import {installCharacterAdvancement} from "./advancement.mjs";
 import {arcaneBackground, installArcaneBackgroundFields} from "./arcane-backgrounds.mjs";
@@ -44,12 +45,14 @@ async function openCompendium() {
     buttons: [
       {action: "skills", label: sbsI18n("swade-better-setting.UI.Skills_66d0f523a3"), icon: "fa-solid fa-list"},
       {action: "actions", label: sbsI18n("swade-better-setting.UI.Actions_ff8059dc67"), icon: "fa-solid fa-sword"},
+      {action: "powers", label: sbsI18n("swade-better-setting.PowerLibrary.Title"), icon: "fa-solid fa-wand-sparkles"},
       {action: "templates", label: sbsI18n("swade-better-setting.UI.Templates_56b564b75c"), icon: "fa-solid fa-shapes", disabled: !templates?.openTemplates, tooltip: templates ? undefined : sbsI18n("swade-better-setting.UI.EnableBetterTemplates_253eee3859")},
       {action: "modifiers", label: sbsI18n("swade-better-setting.UI.Modifiers_072da57fac"), icon: "fa-solid fa-sliders"}
     ], rejectClose: false
   });
   if (choice === "skills") return openLibrary();
   if (choice === "actions") return (await initializeActionLibrary())?.render(true);
+  if (choice === "powers") return openPowerLibraries();
   if (choice === "templates") return templates.openTemplates();
   if (choice === "modifiers") return openModifierLibrary();
 }
@@ -59,6 +62,7 @@ Hooks.once("init", () => {
     registerPartyVaults();
     registerPartyShortcut();
     registerFantasyCompanion();
+    registerPowerLibraries();
   }
   registerThemes();
   registerAdvancementSettings();
@@ -112,6 +116,7 @@ Hooks.once("setup", () => {
   installBestiary();
   installNPCTools();
   game.modules.get(MODULE_ID).api = {openCompendium, openLibrary, openActorSkills, createSkill, openBestiary, openNPCBuilder, arcaneBackground,
+    renderActionCard,
     openModifierLibrary, saveModifierToLibrary, getGlobalModifiers, applyLibraryModifier, resolveCompendiumName, libraryActions,
     hasModifierDrag, readModifierDrag, writeModifierDrag, encumbranceFromEffect, recordBruise, trackedBruises, treatBruises,
     fantasyCastingEntry, fantasyEvasion, fantasyGangUpRelief, fantasyItemActions, fantasyMissileParry, fantasyParry, fantasyPower, fantasyPowerModifiers, fantasyRangeRelief, fantasyTemplateAutomation, fantasyVision,
@@ -131,6 +136,9 @@ Hooks.once("ready", async () => {
   initializeActionLibrary().catch(error => {
     console.error(`${MODULE_ID} | Action compendium setup failed`, error);
     ui.notifications.error(sbsI18n("swade-better-setting.UI.BetterSetting_352b8d58a9", {p0: (error.message)}));
+  });
+  if (game.system.id === "swade") initializePowerLibraries()?.catch(error => {
+    console.error(`${MODULE_ID} | Powers compendium setup failed`, error);
   });
   try {
     await initializeLibrary();

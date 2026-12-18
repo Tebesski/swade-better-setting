@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {BestiaryCatalog, catalogRow} from "../scripts/bestiary-catalog.mjs";
+import {BestiaryCatalog, bestiarySources, catalogRow, importBestiaryNPC} from "../scripts/bestiary-catalog.mjs";
 import {hasWoundAdjustment, inWoundRange} from "../scripts/bestiary-data.mjs";
 import {invalidateItemCatalogPack, loadItemCatalog} from "../scripts/item-browser-catalog.mjs";
 import {browserIndexFields, itemFacets, matchesItemFacet, parseBulkBound} from "../scripts/item-browser-data.mjs";
@@ -107,31 +107,52 @@ test("prepared Bestiary reads are bounded and stop when the requesting window cl
   assert.equal(seen.length, 16);
 });
 
-test("world NPC facets refresh after changes and skip player-hidden effects", async t => {
+test("compendium NPC facets skip player-hidden effects", async t => {
   const oldGame = globalThis.game;
   t.after(() => { globalThis.game = oldGame; });
   const hidden = {name: "Hidden ward", flags: {"swade-better-effects": {hideFromPlayers: true, tags: ["secret"]}},
     system: {changes: [{key: "sbe.modifyFlag", type: "add", value: "secret-change"}]}};
-  const npc = {id: "npc", uuid: "Actor.npc", name: "NPC", type: "npc", items: [{type: "skill", name: "Notice"}],
-    system: {wounds: {max: 1}}, effects: [hidden], testUserPermission: () => true};
-  globalThis.game = {user: {isGM: false}, actors: new Map([[npc.id, npc]])};
-  const row = catalogRow(npc, {key: "world"});
+  const npc = {id: "npc", uuid: "Compendium.test.bestiary.Actor.npc", name: "NPC", type: "npc", items: [{type: "skill", name: "Notice"}],
+    system: {wounds: {max: 1}}, effects: [hidden]};
+  globalThis.game = {user: {isGM: false}};
+  const row = catalogRow(npc, {inspectable: true, pack: {getIndex: async () => new Map([[npc.id, npc]])}});
   const catalog = new BestiaryCatalog(assert.fail);
-  await catalog.loadFacets([row], ["wounds"], () => true);
-  assert.equal(catalog.wounds.get(row.uuid), 1);
-  assert.equal(catalog.facets(row), undefined, "A wounds-only filter does not build the authored facets");
   await catalog.loadFacets([row], ["effect", "skill", "flag"], () => true);
   assert.ok(catalog.facets(row).get("skill").has("notice"));
   assert.equal(catalog.facets(row).has("effect"), false);
   assert.equal(catalog.facets(row).has("flag"), false);
-  npc.items[0].name = "Athletics";
-  npc.system.wounds.max = 3;
-  game.user.isGM = true;
-  catalog.forget(row.uuid);
-  await catalog.loadFacets([row], ["effect", "skill", "wounds"], () => true);
-  assert.deepEqual([...catalog.facets(row).get("skill").keys()], ["athletics"]);
-  assert.ok(catalog.facets(row).get("effect").has("hidden ward"));
-  assert.equal(catalog.wounds.get(row.uuid), 3);
+});
+
+test("Bestiary sources list visible actor compendiums with package names", () => {
+  const pack = (id, visible = true, documentName = "Actor", packageType = "module") => ({
+    collection: `${id}.bestiary`, title: "Bestiary", visible, documentName,
+    metadata: {packageName: id, packageType}, testUserPermission: () => true
+  });
+  const sources = bestiarySources({packs: [pack("a"), pack("b"), pack("hidden", false), pack("items", true, "Item"), pack("world", true, "Actor", "world")],
+    modules: new Map([["a", {title: "Fantasy Companion"}], ["b", {title: "Core Rules"}]]), system: {title: "SWADE"},
+    world: {title: "Homebrew"}, user: {}});
+  assert.deepEqual(sources.map(source => source.name), ["Bestiary · Fantasy Companion", "Bestiary · Core Rules", "Bestiary · Homebrew"]);
+});
+
+test("every Bestiary drop creates a fresh copy, including concurrent drops from the same source", async t => {
+  const previous = {game: globalThis.game, CONFIG: globalThis.CONFIG};
+  t.after(() => Object.assign(globalThis, previous));
+  const source = {inCompendium: true, name: "Kobold", uuid: "Compendium.source.bestiary.Actor.kobold"};
+  const edited = {uuid: "Actor.existing", name: "Renamed", _stats: {compendiumSource: source.uuid}};
+  globalThis.game = {user: {}, actors: {find: () => edited, fromCompendium: (actor, options) => {
+    assert.deepEqual(options, {clearFolder: true, keepId: false});
+    return {name: actor.name, _stats: {compendiumSource: actor.uuid}};
+  }}};
+  let id = 0;
+  globalThis.CONFIG = {Actor: {documentClass: {canUserCreate: () => true, create: async (data, options) => {
+    assert.equal(options.fromCompendium, true);
+    return {...data, uuid: `Actor.copy${++id}`};
+  }}}};
+  const [directory, canvas] = await Promise.all([importBestiaryNPC(source, "folder"), importBestiaryNPC(source)]);
+  assert.deepEqual([directory.folder, canvas.folder], ["folder", null]);
+  assert.equal(directory.name, source.name);
+  assert.notEqual(directory.uuid, canvas.uuid);
+  assert.notEqual(directory.uuid, edited.uuid);
 });
 
 test("NPC Builder caps concurrent pack reads and skips visibly irrelevant item packs", async t => {

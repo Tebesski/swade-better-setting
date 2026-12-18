@@ -1,13 +1,12 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {inWoundRange, npcNameSearch} from "./bestiary-data.mjs";
-import {BestiaryCatalog, ROW_FIELDS, catalogRow} from "./bestiary-catalog.mjs";
+import {BestiaryCatalog, ROW_FIELDS, bestiarySources, catalogRow, importBestiaryNPC} from "./bestiary-catalog.mjs";
 import {wrapMethod} from "./integrations.mjs";
 import {ChoicePicker} from "./picker.mjs";
 import {MODULE_ID, normalizeName} from "./skills.mjs";
 import {RANKS, formatCR, parseCR} from "./npc-math.mjs";
 
 const {ApplicationV2, HandlebarsApplicationMixin} = foundry.applications.api;
-const WORLD = "world";
 const BESTIARY_DRAG = "application/x-swade-better-setting-npc";
 const PAGE_SIZE = 50;
 const GROUPS = [
@@ -22,7 +21,6 @@ const WOUNDS = {0: "0", 1: "1", 2: "2", 3: "3+"};
 const rankChoices = () => [...RANKS, sbsI18n("swade-better-setting.UI.Unrated_c29bb93b18")].map(rank => ({key: rank, name: rank}));
 const SORT_OPTIONS = {get name() { return sbsI18n("swade-better-setting.UI.Name_dcd1d5223f"); }, cr: "CR", get rank() { return sbsI18n("swade-better-setting.UI.Rank_a4130d7d2c"); }};
 const byName = (a, b) => a.name.localeCompare(b.name, game.i18n.lang);
-const worldNPCs = () => game.actors.filter(actor => actor.type === "npc" && actor.visible);
 
 function ratingLabel(rating) {
   if (!rating) return {value: "CR …", title: sbsI18n("swade-better-setting.UI.CalculatingCreatureRating_b95dd92122")};
@@ -146,15 +144,15 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
       this.catalog = new BestiaryCatalog((source, error) => this.sourceFailed(source, error));
       this.failed.clear();
       await this.render();
-      const packs = game.packs.filter(pack => pack.visible && pack.documentName === "Actor")
-        .map(pack => ({key: pack.collection, name: pack.title, pack, inspectable: pack.testUserPermission(game.user, "OBSERVER")})).sort(byName);
-      this.sources = [{key: WORLD, name: sbsI18n("swade-better-setting.UI.Worldactors_40ba9480c7")}, ...packs];
+      const packs = bestiarySources(game).sort(byName);
+      this.sources = packs;
       for (let i = 0; i < packs.length && this.element?.isConnected; i += 4) {
         await Promise.all(packs.slice(i, i + 4).map(async source => {
           const index = await this.catalog.index(source, ROW_FIELDS);
           source.rows = [...index.values()].filter(entry => entry.type === "npc").map(entry => catalogRow(entry, source));
         }));
       }
+      this.sources = packs.filter(source => source.rows?.length || this.failed.has(source.name));
       for (const key of this.filters.get("source")?.keys() ?? []) {
         if (!this.sources.some(source => source.key === key)) this.filters.get("source").delete(key);
       }
@@ -173,8 +171,7 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   rows() {
-    return this.selectedSources().flatMap(source => source.key === WORLD ?
-      worldNPCs().map(actor => catalogRow(actor, source)) : source.rows ?? []);
+    return this.selectedSources().flatMap(source => source.rows ?? []);
   }
 
   addFilter(group, choice) {
@@ -352,7 +349,7 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
       woundLower: min / 3 * 100, woundUpper: max / 3 * 100, query: this.query, sourceQuery: this.sourceQuery, loading: this.loading,
       crFrom: minCR === null ? "" : formatCR(minCR), crTo: maxCR === null ? "" : formatCR(maxCR),
       sort: this.sort, sortOptions: SORT_OPTIONS, ascending: this.ascending,
-      canDrag: CONFIG.Actor.documentClass.canUserCreate(game.user) || game.user.can("TOKEN_CREATE"),
+      canDrag: CONFIG.Actor.documentClass.canUserCreate(game.user),
       canBuild: CONFIG.Actor.documentClass.canUserCreate(game.user),
       matches: pageRows.map(row => ({...row, rankClass: row.rank.toLowerCase(), rating: ratingLabel(this.catalog.rating(row))})),
       count: matches.length, missingFacets, filterGroups, ratingRows,
@@ -383,20 +380,6 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
     this.page = page;
     await this.render({parts});
     this.element?.querySelector(".sbs-bestiary-list")?.scrollTo(0, 0);
-  }
-
-  worldActorChanged(actor) {
-    this.catalog.forget(actor.uuid);
-    if (this.loading || !this.selectedSources().some(source => source.key === WORLD)) return;
-    this.resultJob = null;
-    this.suggestions = null;
-    if (this.worldRefreshTimer !== undefined) return;
-    this.worldRefreshTimer = setTimeout(() => {
-      this.worldRefreshTimer = undefined;
-      if (this.loading || !this.element?.isConnected) return;
-      if (this.parts.filters?.querySelector("[data-facet-input][list]:focus")) this.loadSuggestions();
-      void this.render({parts: ["results"]}).catch(report);
-    }, 80);
   }
 
   _preSyncPartState(partId, element, prior, state) {
@@ -548,8 +531,6 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
   async _onClose(options) {
     clearTimeout(this.searchTimer);
     clearTimeout(this.woundTimer);
-    clearTimeout(this.worldRefreshTimer);
-    this.worldRefreshTimer = undefined;
     this.suggestions = null;
     this.resultJob = null;
     await this.picker?.close();
@@ -568,25 +549,8 @@ export async function openBestiary() {
 
 async function resolveNPC(uuid) {
   const actor = await foundry.utils.fromUuid(uuid);
-  if (actor?.documentName !== "Actor" || actor.type !== "npc" || !actor.visible) throw new Error(sbsI18n("swade-better-setting.UI.ThisNPCisnolongeravailable_04d212433a"));
+  if (actor?.documentName !== "Actor" || actor.type !== "npc" || !actor.inCompendium || !actor.visible) throw new Error(sbsI18n("swade-better-setting.UI.ThisNPCisnolongeravailable_04d212433a"));
   return actor;
-}
-
-const pendingImports = new Map();
-
-async function worldNPC(actor, folder = null) {
-  if (!actor.inCompendium) return actor;
-  const existing = game.actors.find(entry => entry.type === "npc" && entry._stats?.compendiumSource === actor.uuid);
-  if (existing) return existing;
-  if (!CONFIG.Actor.documentClass.canUserCreate(game.user)) return null;
-  if (!pendingImports.has(actor.uuid)) {
-    const data = game.actors.fromCompendium(actor, {clearFolder: true});
-    data.folder = folder;
-    const importing = CONFIG.Actor.documentClass.create(data, {fromCompendium: true})
-      .finally(() => pendingImports.delete(actor.uuid));
-    pendingImports.set(actor.uuid, importing);
-  }
-  return pendingImports.get(actor.uuid);
 }
 
 function bestiaryDropTarget(target) {
@@ -595,15 +559,6 @@ function bestiaryDropTarget(target) {
 }
 
 export function installBestiary() {
-  const changed = actor => {
-    if (browser?.element?.isConnected && actor?.type === "npc" && !actor.pack && !actor.isToken) {
-      browser.worldActorChanged(actor);
-    }
-  };
-  for (const hook of ["createActor", "updateActor", "deleteActor"]) Hooks.on(hook, changed);
-  for (const hook of ["createItem", "updateItem", "deleteItem", "createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
-    Hooks.on(hook, document => changed(document.actor));
-  }
   wrapMethod(foundry.applications.ux.TextEditor.implementation, "getDragEventData", function (original, event) {
     const uuid = event.dataTransfer?.getData(BESTIARY_DRAG);
     if (!uuid) return original(event);
@@ -630,7 +585,7 @@ export function installBestiary() {
       const actor = await resolveNPC(data.uuid);
       const targetFolder = target?.closest(".directory-item.folder");
       targetFolder?.classList.remove("droptarget");
-      const world = await worldNPC(actor, targetFolder?.dataset.folderId);
+      const world = await importBestiaryNPC(actor, targetFolder?.dataset.folderId);
       await world?.sheet.render({force: true});
       return world;
     } catch (error) { report(error); }
@@ -640,7 +595,7 @@ export function installBestiary() {
     if (!data.sbsBestiary) return original(event, data);
     try {
       if (!game.user.can("TOKEN_CREATE") || !canvas.dimensions.rect.contains(data.x, data.y)) return;
-      const world = await worldNPC(await resolveNPC(data.uuid));
+      const world = await importBestiaryNPC(await resolveNPC(data.uuid));
       if (!world) return;
       const token = await original(event, {...data, uuid: world.uuid});
       await token?.baseActor?.sheet.render({force: true});

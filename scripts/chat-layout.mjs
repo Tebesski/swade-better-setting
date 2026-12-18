@@ -7,6 +7,23 @@ const observers = new Map();
 const rootObservers = new WeakMap();
 const wiredRoots = new WeakSet();
 const descriptions = new WeakMap();
+
+export function renderActionCard({title, icon, body = "", targets = []}) {
+  const escape = foundry.utils.escapeHTML;
+  const rows = targets.map(({uuid, name, img, value, controls = "", details = ""}) =>
+    `<div class="sbs-action-target" data-token-uuid="${escape(uuid)}">
+      <div class="sbs-action-target-heading">
+        ${img ? `<img src="${escape(img)}" alt="">` : ""}
+        <strong>${escape(name)}</strong>${value == null ? "" : `<span>${escape(String(value))}</span>`}
+      </div>
+      ${details}${controls ? `<div class="card-buttons">${controls}</div>` : ""}
+    </div>`).join("");
+  return `<section class="swade chat-card sbs-action-card">
+    <header class="card-header flexrow"><h3>${icon ? `<i class="fa-solid fa-${escape(icon)}" aria-hidden="true"></i> ` : ""}${escape(title)}</h3></header>
+    ${body ? `<div class="card-content">${body}</div>` : ""}
+    ${rows ? `<div class="sbs-action-targets">${rows}</div>` : ""}
+  </section>`;
+}
 function resolveItem(uuid) {
   if (!uuid) return;
   try { return foundry.utils.fromUuidSync(uuid); }
