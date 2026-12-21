@@ -182,6 +182,11 @@
       <label>{{localize "swade-better-setting.CR.ComparisonRank"}}
         <select data-comparison-rank>
           {{selectOptions ranks selected=comparisonRank blank=(localize "swade-better-setting.CR.MatchRank")}}
+          {{#if balance.characters}}
+            <optgroup label="{{localize "swade-better-setting.CR.WorldCharacters"}}">
+              {{#each balance.characters}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}
+            </optgroup>
+          {{/if}}
         </select>
       </label>
       <label>{{localize "swade-better-setting.CR.SupportContribution"}}
@@ -191,7 +196,7 @@
     <p class="hint" id="{{partId}}-contribution">{{localize "swade-better-setting.CR.ContributionHint"}}</p>
     {{#if hasManualRating}}<p class="hint">{{localize "swade-better-setting.CR.ContributionOverridden"}}</p>{{/if}}
     {{#with balance}}
-      <p class="sbs-npc-reference">{{localize "swade-better-setting.CR.ComparisonDefenses" rank=rank parry=parry toughness=toughness armor=armor}}</p>
+      <p class="sbs-npc-reference">{{defenses}}</p>
       <table class="sbs-npc-odds">
         <thead>
           <tr>
@@ -214,10 +219,20 @@
           <tr><th scope="rowgroup" colspan="5">{{localize "swade-better-setting.CR.IncomingAttacks"}}</th></tr>
           {{#each incoming}}
             <tr><th scope="row">{{name}}</th><td>{{hit}}</td><td>{{raise}}</td><td>{{wound}}</td><td>{{penalized}}</td></tr>
+          {{else}}
+            <tr><td colspan="5">{{localize "swade-better-setting.CR.NoModeledAttack"}}</td></tr>
           {{/each}}
         </tbody>
       </table>
       <p class="hint">{{localize "swade-better-setting.CR.OddsHint"}}</p>
+      {{#if powerNotes}}
+        <details>
+          <summary>{{localize "swade-better-setting.CR.PowerTactics"}}</summary>
+          {{#each tactics}}<div>{{this}}</div>{{/each}}
+          {{#if tactics}}<p class="hint">{{localize "swade-better-setting.CR.TacticHint"}}</p>{{/if}}
+          {{#each powerNotes}}<p><strong>{{name}}</strong> · {{text}}</p>{{/each}}
+        </details>
+      {{/if}}
       {{#if warnings}}
         <ul class="sbs-npc-balance-warnings">{{#each warnings}}<li>{{this}}</li>{{/each}}</ul>
       {{/if}}

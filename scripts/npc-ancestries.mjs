@@ -6,7 +6,8 @@ import {librarySkills} from "./library.mjs";
 import {ChoicePicker} from "./picker.mjs";
 import {boundedRead} from "./bestiary-catalog.mjs";
 import {MOVEMENT_MODES, syncPresetSections} from "./npc-presets.mjs";
-import {EFFECTS, attackTags} from "./npc-data.mjs";
+import {EFFECTS, EFFECT_TEMPLATE, attackTags} from "./npc-data.mjs";
+import {npcStartingGrants} from "./npc-grants.mjs";
 import {CASTING_RULES, readCasting} from "./npc-forge-options.mjs";
 import {validEntryName} from "./npc-casting.mjs";
 import {renderSizeReference} from "./npc-size.mjs";
@@ -50,16 +51,19 @@ export function ancestryTraitEffect(trait) {
 
 // Actor.create receives its items as one source. Expand grants in the draft so
 // preview, rating, and creation all see the same skills, equipment, and effects.
-export async function prepareAncestry(ancestry) {
+export async function prepareAncestry(ancestry, choose) {
   async function applyChoices(document, data) {
     if (!data.system.choiceSets?.some(set => set.choice === null)) return data;
     const choices = await document.handleChoices(data);
     return foundry.utils.mergeObject(data, foundry.utils.expandObject(choices));
   }
   const source = await applyChoices(ancestry, copyItem(ancestry));
+  const starting = await npcStartingGrants(source.flags?.[MODULE_ID]?.[advancementGrantFlag], choose, id);
+  if (!starting) return null;
   const items = [];
   const references = new Map();
   const missing = [];
+  if (starting.incomplete) missing.push(sbsI18n("swade-better-setting.Advancement.IncompleteAncestryGrant"));
   const visited = new Set([ancestry.uuid]);
   async function visit(parent) {
     const children = [];
@@ -86,9 +90,27 @@ export async function prepareAncestry(ancestry) {
     parent.flags.swade = {...parent.flags.swade, hasGranted: children};
   }
   await visit(source);
+  for (const {data, uuid} of starting.items) {
+    if (uuid && visited.has(uuid)) continue;
+    if (uuid) {
+      visited.add(uuid);
+      references.set(data._id, uuid);
+    }
+    if (data.type === EFFECT_TEMPLATE) {
+      for (const effect of data.effects ?? []) starting.effects.push({...effect, _id: id(), transfer: false, origin: uuid ?? null});
+      continue;
+    }
+    if (data.system.choiceSets?.some(set => set.choice === null)) {
+      await applyChoices(new CONFIG.Item.documentClass(structuredClone(data)), data);
+    }
+    items.push(data);
+    source.flags.swade.hasGranted.push(data._id);
+    await visit(data);
+  }
   const probe = new CONFIG.Actor.documentClass({name: source.name, type: "npc", system: {stats: {size: 0}},
-    items: structuredClone([source, ...items])});
-  return {source, items, references, missing, size: probe.system.stats.size, options: source.flags?.[MODULE_ID]?.[FORGE] ?? {}};
+    items: structuredClone([source, ...items]), effects: structuredClone(starting.effects)});
+  return {source, items, references, missing, effects: starting.effects, attributeStarts: starting.attributeStarts,
+    size: probe.system.stats.size, options: source.flags?.[MODULE_ID]?.[FORGE] ?? {}};
 }
 
 export async function ancestryTableNotes(entries) {

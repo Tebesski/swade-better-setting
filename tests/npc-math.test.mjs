@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {STANDARD, aceAtLeast, advancementStrength, attackPressure, attackRating, combatEstimate, creatureRating, damageOutcomes, encounterThreat, formatCR, parseCR, parseDamage, recoveryOdds, referencePC, strike, traitAtLeast, volleyOdds, woundPenalty} from "../scripts/npc-math.mjs";
-import {BETTER_POWERS, addCastingEntry, compileCasting} from "../scripts/npc-casting.mjs";
+import {BETTER_POWERS, addCastingEntry, compileCasting, syncSignatureCasting} from "../scripts/npc-casting.mjs";
 import {actorCombatProfile, actorTrait, damageBenchmarks, makePreset, managedTags, npcRank, npcSource, sizeStrength, withCombatContribution} from "../scripts/npc-data.mjs";
 import {setMagazineField} from "../scripts/npc-attack.mjs";
 import {powerCandidates} from "../scripts/npc-powers.mjs";
+import {npcStartingGrants, startingDie} from "../scripts/npc-grants.mjs";
 
 const close = (value, expected) => assert.ok(Math.abs(value - expected) < 1e-9, `${value} != ${expected}`);
 
@@ -84,8 +85,22 @@ test("the prepared loadout supplies weapon damage, handling, ranged defenses and
   source.system.attributes.strength.encumbranceSteps = 2;
   assert.equal(profile().attackModifiers.ranged, -2);
   assert.equal(profile().attacks[1].trait.modifier, 0);
+  assert.deepEqual(profile().attacks[0].damage, {dice: [4, 4], flat: 1});
+  weapons[0].system.minStr = "";
+  weapons[0].system.damage = "@str+d8x+1d6+2";
+  assert.deepEqual(profile().attacks[0].damage, {dice: [4, 4, 6], flat: 2});
+  weapons[0].flags = {"swade-grid-inventory": {naturalWeapon: true}};
+  assert.deepEqual(profile().attacks[0].damage.dice, [4, 8, 6]);
+  weapons[0].isReadied = false;
+  assert.deepEqual(profile().attacks.map(a => a.mode), ["ranged", "power", "melee"]);
   weapons.length = 0;
   assert.deepEqual(profile().attacks.map(a => a.mode), ["power", "melee"]);
+  bolt.system.swid = "burst";
+  const area = profile().attacks[0];
+  const small = {...first, scale: -4, attackModifiers: {power: -1}};
+  close(strike(area, small).hit, strike(area, STANDARD).hit);
+  close(strike(area, small).raise, strike(area, STANDARD).raise);
+  assert.ok(strike(spell, small).hit < strike(area, small).hit);
 });
 
 test("manual contribution is additive strength and can rate an otherwise noncombatant", () => {
@@ -170,7 +185,7 @@ test("weak and near-Novice profiles can earn CR -2, -1 and 1/2", () => {
   const extra = sides => ({...novice, wounds: 0, bennies: 0, spirit: {sides: 6}, vigor: {sides: 6},
     attacks: novice.attacks.map(attack => ({...attack, trait: {sides}}))});
   const tougherExtra = {...extra(8), parry: 6};
-  const improvedNovice = {...novice, attacks: novice.attacks.map(attack => ({...attack, damage: {dice: [6, 7], flat: 0}}))};
+  const improvedNovice = {...novice, attacks: novice.attacks.map(attack => ({...attack, trait: {sides: 6, wild: 8}}))};
   assert.equal(creatureRating(extra(6)).cr, -2);
   assert.equal(creatureRating(tougherExtra).cr, -1);
   assert.equal(creatureRating(improvedNovice).cr, .5);
@@ -421,7 +436,7 @@ test("four-round CR preserves a cheaper viable routine when given an expensive a
     resource: {key: "pool", capacity: 4, cost}});
   const cheap = spell(15, 1), expensive = spell(18, 4);
   const rate = attacks => creatureRating({...STANDARD, attacks});
-  assert.equal(rate([cheap]).cr, 7);
+  assert.equal(rate([cheap]).cr, 8);
   assert.ok(rate([cheap, expensive]).strength >= rate([cheap]).strength);
   close(rate([expensive, cheap]).strength, rate([cheap, expensive]).strength);
 
@@ -438,6 +453,31 @@ test("four-round CR preserves a cheaper viable routine when given an expensive a
     const attacks = [cheap, expensive].map(a => ({...a, resource: {...a.resource, capacity: points}}));
     close(combatEstimate({...STANDARD, attacks}, {opponent: foe}).output, optimal(4, points));
   }
+});
+
+test("automatic casting follows rank, preserves manual edits and drops only unused preset entries", () => {
+  let id = 0;
+  const draft = {mode: "power", trait: "Faith", spellcasting: {}, powerEntries: {}};
+  const pools = [{name: "Miracles", trait: "Faith", points: 10, growth: 5, rule: "pp"}];
+  const sync = (automatic, tier) => syncSignatureCasting(draft, automatic, pools, tier, () => String(++id));
+  const first = sync(null, 0);
+  assert.equal(sync(first, 3), first);
+  assert.equal(draft.spellcasting[first].points, 25);
+  draft.powerEntries.blessing = first;
+  draft.trait = "Spellcasting";
+  const second = sync(first, 3);
+  assert.equal(draft.spellcasting[first].name, "Miracles");
+  assert.equal(draft.spellcasting[second].name, "Spellcasting");
+  draft.mode = "melee";
+  assert.equal(sync(second, 3), null);
+  assert.deepEqual(Object.keys(draft.spellcasting), [first]);
+  draft.mode = "power";
+  draft.trait = "Faith";
+  draft.spellcasting[first].trait = "Spirit";
+  assert.equal(sync(null, 4), null);
+  assert.equal(draft.signatureEntry, first);
+  assert.equal(draft.spellcasting[first].trait, "Spirit");
+  assert.equal(draft.spellcasting[first].points, 25);
 });
 
 test("compiled casting assigns the native arcane name, trait, and pool separately for each power", () => {
@@ -477,6 +517,11 @@ test("power generation respects rank, themes, cost and powers already on the act
   const items = [healing, relief, {...relief}, power("Resurrection", "Veteran", 6), power("Blast", "Seasoned", 3)];
   assert.deepEqual(powerCandidates(items, {rank: "Novice", theme: "restoration", existing: [healing], canCast: cost => cost <= 1}), [relief]);
   assert.deepEqual(powerCandidates(items, {rank: "Seasoned", theme: "random", existing: [], canCast: () => true}), [healing, relief, items[4]]);
+  const innate = {name: "Innate Healing", system: {rank: 1, innate: true, pp: 5}};
+  const reduced = {name: "Bolt", system: {rank: "SWADE.Seasoned", pp: 5, ppModifiers: {cost: 1}}};
+  const indexed = [innate, reduced, power("Other", "SWADE.Veteran", 1), power("High", 4, 1)];
+  assert.deepEqual(powerCandidates(indexed, {rank: "Seasoned", theme: "random", existing: [],
+    canCast: (cost, system) => system.innate || cost <= 1}), [innate, reduced]);
 });
 
 test("Exploration selects travel and scouting utility by purpose without selecting damaging powers", () => {
@@ -491,17 +536,94 @@ test("Exploration selects travel and scouting utility by purpose without selecti
   assert.deepEqual(powerCandidates(items, {rank: "Novice", theme: "exploration", existing: [], canCast: () => true}), [light, burrow, compass]);
 });
 
-test("four-exchange defense matches hand calculations for second Shaken, Hardy, and complete Soak", () => {
+test("a lethal opener leaves a fair chance to act, including with limited PP", () => {
+  const lethal = {...STANDARD.attacks[0], trait: {sides: 6, modifier: 20, extraCritChance: 0}, damage: {dice: [], flat: 100}, raiseDice: []};
+  const opponent = {...STANDARD, attacks: [lethal]};
+  const attack = {...lethal, mode: "power", resource: {key: "pool", capacity: 1, cost: 1}};
+  const npc = {...STANDARD, attacks: [attack], wounds: 0, bennies: 0};
+  const result = combatEstimate(npc, {opponent});
+  close(result.turns, .5);
+  close(result.survival, 0);
+  close(result.output, .5 * (opponent.wounds + 1));
+  close(combatEstimate(npc, {opponent, firstChance: 0}).turns, 0);
+  close(combatEstimate(npc, {opponent, firstChance: 1}).turns, 1);
+});
+
+test("initiative, recovery and PP agree with exhaustive four-round combat histories", () => {
+  const hit = {mode: "melee", scale: 0, trait: {sides: 6, modifier: 20, extraCritChance: 0}, damage: {dice: [], flat: 4}, raiseDice: []};
+  const opponent = {...STANDARD, attacks: [hit]};
+  const spell = {...hit, mode: "power", damage: {dice: [], flat: opponent.toughness + 4}, resource: {key: "arcane", capacity: 2, cost: 1}};
+  for (const hardy of [false, true]) {
+    const extra = {...STANDARD, hardy, armor: 0, toughness: 4, wounds: 0, bennies: 0, attacks: [spell], spirit: {sides: 6}};
+    let turns = 0, survivors = 0, wounds = 0;
+    // Four independent initiative draws and four d6 TN 4 checks. Ignore
+    // unused recovery draws. Each of the 256 histories is equally likely.
+    for (let bits = 0; bits < 256; bits++) {
+      let alive = true, shaken = false, actions = 0;
+      const shake = () => {
+        if (shaken && !hardy) alive = false;
+        shaken = true;
+      };
+      for (let r = 0; r < 4 && alive; r++) {
+        const first = bits & (1 << r);
+        if (!first) shake();
+        if (bits & (16 << r)) shaken = false;
+        if (alive && !shaken) actions++;
+        if (first) shake();
+      }
+      turns += actions;
+      survivors += Number(alive);
+      wounds += Math.min(2, actions);
+    }
+    const result = combatEstimate(extra, {opponent});
+    close(result.turns, turns / 256);
+    close(result.survival, survivors / 256);
+    // The reference target also loses half an action on failed recovery.
+    // One Wound makes recovery TN 5 on two d6, both fail with chance 4/9.
+    close(result.output, (1 + 2 / 9) * wounds / 256);
+  }
+});
+
+test("NPC starting grants respect ancestry options, core bonuses, independent effects and cancellation", async () => {
+  let id = 0;
+  const makeId = () => String(++id);
+  const notice = {_id: "old", name: "Notice", type: "skill", system: {swid: "notice", die: {sides: 4}}};
+  const selected = {id: "selected", grants: [
+    {type: "skill", skill: {source: notice}, sides: 8},
+    {type: "chooseSkill", coreBonus: true}, {type: "chooseEdge"},
+    {type: "item", documentName: "ActiveEffect", source: {_id: "original", name: "Sight", transfer: true, origin: "source"}}
+  ]};
+  const grants = [{type: "attribute", target: "vigor", sides: 6},
+    {type: "item", native: {uuid: "Item.native"}},
+    {id: "kit", type: "choice", options: [selected, {id: "other", grants: [{type: "attribute", target: "agility", sides: 8}]}]}];
+  const choose = grant => ({
+    choice: selected,
+    chooseSkill: {name: "Stealth", type: "skill", system: {isCoreSkill: true}},
+    chooseEdge: {name: "Quick", type: "edge", system: {}}
+  })[grant.type];
+  const result = await npcStartingGrants(grants, choose, makeId);
+  assert.equal(result.incomplete, false);
+  assert.deepEqual([...result.attributeStarts], [["vigor", 6]]);
+  assert.deepEqual(result.items.map(({data}) => [data.name, data.system.die?.sides]), [["Notice", 8], ["Stealth", 6], ["Quick", undefined]]);
+  assert.equal(notice.system.die.sides, 4);
+  assert.deepEqual(result.effects, [{_id: "4", name: "Sight", transfer: false, origin: null}]);
+  assert.deepEqual(startingDie({sides: 10}, 6), {sides: 10, modifier: 0});
+  assert.deepEqual(startingDie({sides: 6}, 14), {sides: 12, modifier: 1});
+  assert.equal(await npcStartingGrants(grants, () => null, makeId), null);
+  assert.equal(await npcStartingGrants(grants, grant => grant.type === "chooseEdge" ? null : choose(grant), makeId), null);
+});
+
+test("four exchanges with the opponent first match hand calculations for second Shaken, Hardy, and complete Soak", () => {
   const extra = {...STANDARD, armor: 0, toughness: 4, wounds: 0, bennies: 0, attacks: [], spirit: {sides: 6}, vigor: {sides: 6}};
   const attack = {mode: "melee", scale: 0, trait: {sides: 6, modifier: 20, extraCritChance: 0}, damage: {dice: [], flat: 4}, raiseDice: []};
   const foe = damage => ({...STANDARD, attacks: [{...attack, damage: {dice: [], flat: damage}}]});
-  const shaken = combatEstimate(extra, {opponent: foe(4)});
+  const shaken = combatEstimate(extra, {opponent: foe(4), firstChance: 0});
   close(shaken.survival, 1 / 8);
   close(shaken.turns, 15 / 16);
-  const hardy = combatEstimate({...extra, hardy: true}, {opponent: foe(4)});
+  const hardy = combatEstimate({...extra, hardy: true}, {opponent: foe(4), firstChance: 0});
   close(hardy.survival, 1);
   close(hardy.turns, 2);
-  const soaked = combatEstimate({...extra, bennies: 1}, {opponent: foe(12)});
+  const soaked = combatEstimate({...extra, bennies: 1}, {opponent: foe(12), firstChance: 0});
   close(soaked.survival, 0);
   close(soaked.turns, 5 / 36);
   assert.equal(woundPenalty({ignored: 1}, 4), 3);

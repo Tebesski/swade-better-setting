@@ -3,6 +3,7 @@ import {EFFECTS} from "./npc-data.mjs";
 import {MODULE_ID, normalizeName, skillData, slug} from "./skills.mjs";
 import {boundedRead} from "./bestiary-catalog.mjs";
 import {isBasicSwadePack} from "./compendium-sources.mjs";
+import {excludedSettingItems} from "./setting-availability.mjs";
 
 async function readPacks(packs, read) {
   const rows = [];
@@ -23,7 +24,7 @@ export function copyItem(item) {
 
 export async function itemChoices(type, {generate = false} = {}) {
   const categorized = ["edge", "weapon", "armor"].includes(type);
-  const fields = categorized ? ["system.category"] : generate ? ["system.rank", "system.pp", "system.damage",
+  const fields = categorized ? ["system.category"] : generate ? ["system.rank", "system.pp", "system.innate", "system.damage",
     "system.trapping", "system.swid", `flags.${EFFECTS}.tags`] : [];
   const entry = (item, key, detail) => {
     const label = categorized ? game.i18n.localize(item.system?.category?.trim() || sbsI18n("swade-better-setting.UI.Uncategorized_8d40d123b2")) : "";
@@ -41,7 +42,9 @@ export async function itemChoices(type, {generate = false} = {}) {
     return index?.filter(item => item.type === type).map(item => entry(item, item.uuid ?? pack.getUuid(item._id), pack.title)) ?? [];
   });
   const world = game.items.filter(item => item.type === type && item.visible).map(item => entry(item, item.uuid, sbsI18n("swade-better-setting.UI.Worlditems_523a8ea0e5")));
-  return [...world, ...indexed].sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail));
+  const excluded = generate || !game.user.isGM ? excludedSettingItems() : null;
+  return [...world, ...indexed].filter(row => !excluded?.has(row.key))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail));
 }
 
 export function itemCategories(rows) {

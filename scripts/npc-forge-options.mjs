@@ -1,6 +1,7 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {bounded, RANKS} from "./npc-math.mjs";
 import {normalizeName} from "./skills.mjs";
+import {rankRequirement} from "./advancement-rules.mjs";
 
 export function variantRoll(seed, key) {
   let hash = 2166136261;
@@ -10,7 +11,7 @@ export function variantRoll(seed, key) {
   return ((hash ^ (hash >>> 16)) >>> 0) / 4294967296;
 }
 
-const rankNumber = value => RANKS.findIndex(rank => normalizeName(rank) === normalizeName(value));
+const rankNumber = value => rankRequirement(value, RANKS);
 
 export function chooseLoadout(rows, rank, seed, accepts = () => true) {
   const tier = rankNumber(rank);

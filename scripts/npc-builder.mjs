@@ -1,9 +1,9 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {librarySkills} from "./library.mjs";
 import {ChoicePicker} from "./picker.mjs";
-import {ATTRIBUTES, MAX_COMBAT_CONTRIBUTION, RANKS, advancementStrength, attackRating, bounded, combatContribution, formatCR, parseCR, referencePC, traitAtLeast} from "./npc-math.mjs";
-import {EFFECTS, EFFECT_TEMPLATE, ROLE_PROFILES, actorTrait, attackTags, damageBenchmarks, estimateActor, findAttackTrait, makePreset, npcSource, rankIndex, sizeStrength, traitAttribute, usesMelee, withCombatContribution} from "./npc-data.mjs";
-import {BETTER_POWERS, GENERAL_ENTRY, addCastingEntry, validEntryName} from "./npc-casting.mjs";
+import {ATTRIBUTES, MAX_COMBAT_CONTRIBUTION, RANKS, advancementStrength, attackRating, bounded, combatContribution, formatCR, parseCR, referencePC, relevantAttacks, spellChances, traitAtLeast} from "./npc-math.mjs";
+import {EFFECTS, EFFECT_TEMPLATE, ROLE_PROFILES, actorCombatProfile, actorTrait, attackTags, damageBenchmarks, estimateActor, findAttackTrait, makePreset, npcSource, rankIndex, sizeStrength, traitAttribute, usesMelee, withCombatContribution} from "./npc-data.mjs";
+import {BETTER_POWERS, GENERAL_ENTRY, addCastingEntry, syncSignatureCasting, validEntryName} from "./npc-casting.mjs";
 import {MODULE_ID, STANDARD_SKILLS, normalizeName, skillData, slug} from "./skills.mjs";
 import {boundedRead} from "./bestiary-catalog.mjs";
 import {POWER_THEMES, powerCandidates, powerKey} from "./npc-powers.mjs";
@@ -16,6 +16,7 @@ import {AncestryEditor, ancestryGrantSettings, ancestryTableNotes, prepareAncest
 import {MOVEMENT_MODES, archetypeLibrary, movementValues, namedMovement, removeMovement, saveMovement} from "./npc-presets.mjs";
 import {MovementTable} from "./npc-movement.mjs";
 import {chooseLoadout, limitAncestryDie, spendAttributeSteps, variantRoll} from "./npc-forge-options.mjs";
+import {startingDie} from "./npc-grants.mjs";
 
 const {ApplicationV2, HandlebarsApplicationMixin, DialogV2} = foundry.applications.api;
 const MODES = {get melee() { return sbsI18n("swade-better-setting.UI.Melee_2e24eb8ac3"); }, get ranged() { return sbsI18n("swade-better-setting.UI.Ranged_3f0b51a249"); }, get power() { return sbsI18n("swade-better-setting.UI.Damagingpower_be19d8bdd1"); }, get none() { return sbsI18n("swade-better-setting.UI.None_dc937b5989"); }};
@@ -265,13 +266,35 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
     if (this.rendered) await this.render({parts: ["identity"]});
   }
 
+  async chooseAncestryGrant(grant, pickedSkills, request) {
+    const option = grant.type === "choice", skill = grant.type === "chooseSkill";
+    const title = grant.name || sbsI18n(option ? "swade-better-setting.Advancement.GrantChoice"
+      : skill ? "swade-better-setting.Advancement.GrantChooseSkill" : "swade-better-setting.Advancement.GrantChooseEdge");
+    const choices = option ? grant.options.map((row, index) => ({
+      key: row.id, name: row.name || sbsI18n("swade-better-setting.Advancement.AncestryOption", {number: index + 1}),
+      detail: row.grants.map(g => g.source?.name ?? g.skill?.name ?? g.target).filter(Boolean).join(", "), row
+    })) : skill ? [...this.catalog].filter(([key]) => !pickedSkills.has(key))
+      .map(([key, row]) => ({key, name: row.name, img: row.item?.img, row}))
+      : await itemChoices("edge", {generate: true});
+    if (request !== this.ancestryRequest || !this.rendered) return null;
+    if (!choices.length) throw new Error(sbsI18n("swade-better-setting.UI.Nomatchingchoices_d4ac3258af"));
+    let result;
+    const picker = await this.openPicker(title, choices, async (key, choice) => {
+      if (option) result = choice.row;
+      else if (skill) result = choice.row.item ?? {name: choice.name, type: "skill", img: "systems/swade/assets/icons/skill.svg",
+        system: {swid: key, attribute: choice.row.attribute, die: {sides: 4}}};
+      else result = await resolveItem(key, "edge");
+    }, option || skill ? {} : {categories: itemCategories(choices), onPreview: async key => (await resolveItem(key, "edge")).sheet.render({force: true})});
+    return new Promise(resolve => picker.addEventListener("close", () => resolve(result), {once: true}));
+  }
+
   async setAncestry(uuid, known) {
     const request = this.ancestryRequest = {};
     this.ancestryLoading = true;
     try {
       const item = uuid ? (known ?? await boundedRead(() => resolveItem(uuid, "ancestry"))) : null;
-      const prepared = item ? await prepareAncestry(item) : null;
-      if (request !== this.ancestryRequest) return;
+      const prepared = item ? await prepareAncestry(item, (grant, used) => this.chooseAncestryGrant(grant, used, request)) : null;
+      if (request !== this.ancestryRequest || (item && !prepared)) return;
       for (const grant of this.ancestry?.items ?? []) {
         delete this.draft.powerEntries[grant._id];
         this.manualPowerEntries.delete(grant._id);
@@ -341,14 +364,22 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       return [];
     });
     this.catalog = new Map(library.map(item => [item.system.swid || slug(item.name), {name: item.name, item}]));
+    // Presets may use a SWID while pickers and translated libraries use the
+    // displayed name. Keep one editable skill for both references.
+    this.skillNames = new Map([...this.catalog].map(([key, entry]) => [slug(entry.name), key]));
     for (const [name, attribute] of STANDARD_SKILLS) {
-      if (!this.catalog.has(slug(name))) this.catalog.set(slug(name), {name, attribute});
+      if (!this.catalog.has(this.skillKey(name))) this.catalog.set(slug(name), {name, attribute});
     }
-    this.applyPreset();
     await this.syncLoadout();
+    this.applyPreset();
     await this.render({force: true});
     void this.refreshAncestryOptions().catch(report);
     return this;
+  }
+
+  skillKey(name) {
+    const key = slug(name);
+    return this.catalog.has(key) ? key : this.skillNames.get(key) ?? key;
   }
 
   applyPreset() {
@@ -361,24 +392,11 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
     fields.size = bounded(fields.size + (this.ancestry?.size ?? 0), -4, 20);
     for (const [key, value] of Object.entries(fields)) if (!this.edited.has(key)) this.draft[key] = value;
     if (this.draft.size === -4 && this.draft.mode === "melee" && !this.edited.has("damage")) this.draft.damage = "1";
-    const oldEntry = this.draft.spellcasting[this.signaturePresetEntry];
-    if (this.draft.mode === "power" && oldEntry && this.draft.signatureEntry === oldEntry.id && oldEntry.trait !== this.draft.trait) {
-      if (!Object.values(this.draft.powerEntries).includes(oldEntry.id)) delete this.draft.spellcasting[oldEntry.id];
-      this.draft.signatureEntry = null;
-    }
-    if (this.draft.mode === "power" && !this.draft.spellcasting[this.draft.signatureEntry]) {
-      const trait = this.draft.trait || sbsI18n("swade-better-setting.UI.Spellcasting_0ce3a662d1");
-      const pool = profile.casting?.find(entry => !entry.requires && normalizeName(entry.trait) === normalizeName(trait));
-      const name = pool?.name || trait;
-      const known = Object.values(this.draft.spellcasting).some(entry => normalizeName(entry.name) === normalizeName(name));
-      const entry = addCastingEntry(this.draft.spellcasting, uid, {name, trait, points: pool ? pool.points + Math.max(0, rankIndex(rank)) * pool.growth : 10});
-      if (pool && !known) entry.rule = pool.rule;
-      this.draft.signatureEntry = entry.id;
-      this.signaturePresetEntry = known ? null : this.draft.signatureEntry;
-    }
+    this.signaturePresetEntry = syncSignatureCasting(this.draft, this.signaturePresetEntry, profile.casting,
+      Math.max(0, rankIndex(rank)), uid);
     const limit = (key, die, shiftDie = true) => limitAncestryDie(die, this.ancestry?.options.ranges?.[key],
       this.ancestry?.options.anomalyChance ?? 0, this.variantSeed, key, shiftDie);
-    for (const key of ATTRIBUTES) attributes[key] = limit(key, attributes[key]);
+    for (const key of ATTRIBUTES) attributes[key] = limit(key, startingDie(attributes[key], this.ancestry?.attributeStarts.get(key)));
     const weights = Object.fromEntries(Object.entries(profile.attributeWeights ?? {}).filter(([key]) => !this.edited.has(`attributes.${key}.sides`)));
     const weighted = spendAttributeSteps(attributes, weights, (profile.weightedSteps ?? 0) * Math.max(0, rankIndex(rank)),
       this.variantSeed, (key, die) => limit(key, die, false));
@@ -398,8 +416,8 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
     const features = [...this.features, ...this.ancestry?.items ?? []];
     const arcane = features.some(item => item.type === "edge" && item.system.isArcaneBackground || item.type === "ability" && item.system.grantsPowers);
     for (const [name, die] of Object.entries(skills)) {
-      const key = slug(name);
-      const settings = profile.skillOptions?.[key];
+      const key = this.skillKey(name);
+      const settings = profile.skillOptions?.[key] ?? profile.skillOptions?.[slug(name)];
       if (name !== focus && settings && (settings.arcane && !arcane || variantRoll(this.variantSeed, `skill:${key}`) * 100 >= settings.chance)) continue;
       defaults.set(key, {name, die});
     }
@@ -408,14 +426,23 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
     for (const item of features) if (item.type === "weapon") traits.push(item.system.actions?.trait);
     for (const name of traits) {
       if (!name || traitAttribute(name)) continue;
-      const key = slug(name);
+      const key = this.skillKey(name);
       if (key && !defaults.has(key)) defaults.set(key, {name, die: {sides: 6, modifier: 0}});
     }
+    for (const item of this.ancestry?.items ?? []) {
+      if (item.type !== "skill") continue;
+      const key = item.system.swid || slug(item.name);
+      const preset = defaults.get(key)?.die;
+      const granted = startingDie(item.system.die);
+      const die = preset && preset.sides + 2 * (preset.modifier ?? 0) > granted.sides + 2 * granted.modifier ? preset : granted;
+      defaults.set(key, {name: item.name, die, item});
+    }
     for (const [key, row] of this.skills) if (!row.custom && !defaults.has(key)) this.skills.delete(key);
-    for (const [key, {name, die}] of defaults) {
+    for (const [key, {name, die, item}] of defaults) {
       if (this.removed.has(key) || this.skills.get(key)?.custom) continue;
-      const entry = this.catalog.get(key) ?? {name};
+      const entry = item ? {name, item} : this.catalog.get(key) ?? {name};
       this.setSkill(key, entry, die, false);
+      if (item) this.skills.get(key).data._id = item._id;
     }
   }
 
@@ -438,7 +465,7 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
   source({preview = false, extraPowers = [], entryId} = {}) {
     // Prepared documents own their own sources. Keep the draft isolated from system migrations and derived changes.
     const labels = attributeLabels();
-    const nativeTrait = trait => labels[traitAttribute(trait)] ?? trait;
+    const nativeTrait = trait => labels[traitAttribute(trait)] ?? this.skills.get(this.skillKey(trait))?.name ?? trait;
     const effects = game.modules.get(EFFECTS)?.api;
     const features = this.features.map(item => {
       if (item.type !== "weapon") return item;
@@ -451,14 +478,8 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
     if (this.ancestry) {
       items.push(this.ancestry.source);
       for (const grant of this.ancestry.items) {
-        const existing = items.findIndex(item => item.type === grant.type && normalizeName(item.name) === normalizeName(grant.name));
-        if (existing < 0) items.push(grant);
-        else if (grant.type === "skill" && !this.skills.get(grant.system.swid)?.custom &&
-          grant.system.die?.sides + 2 * (grant.system.die?.modifier ?? 0) >
-          items[existing].system.die?.sides + 2 * (items[existing].system.die?.modifier ?? 0)) {
-          const item = items[existing];
-          items[existing] = {...item, system: {...item.system, die: grant.system.die}};
-        }
+        if (grant.type === "skill") continue; // Already merged into the editable skill list.
+        if (!items.some(item => item.type === grant.type && normalizeName(item.name) === normalizeName(grant.name))) items.push(grant);
       }
     }
     const spellcasting = Object.fromEntries(Object.entries(this.draft.spellcasting)
@@ -470,7 +491,16 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       ancestrySizeWounds: this.ancestry?.options.sizeWounds,
       archetypeLabel: this.archetype.label, archetypeTag: ROLE_PROFILES[this.draft.role] ? this.draft.role : slug(this.archetype.label),
       archetypeTags: this.archetype.tags};
-    return structuredClone(npcSource(draft, items, this.token, uid, effects));
+    const source = structuredClone(npcSource(draft, items, this.token, uid, effects));
+    if (this.ancestry) {
+      source.effects.push(...structuredClone(this.ancestry.effects));
+      const ids = new Set(source.items.map(item => item._id));
+      for (const item of source.items) {
+        const links = item.flags?.swade?.hasGranted;
+        if (Array.isArray(links)) item.flags.swade.hasGranted = links.filter(id => ids.has(id));
+      }
+    }
+    return source;
   }
 
   previewActor() {
@@ -507,20 +537,35 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
 
   balanceReview(estimate) {
     const {profile, woundCap} = estimate;
-    const rank = this.comparisonRank ?? this.draft.rank;
-    const target = referencePC(Math.max(0, rankIndex(rank)));
+    const rank = RANKS.includes(this.comparisonRank) ? this.comparisonRank : this.draft.rank;
+    // Only enumerate world characters while the comparison panel is open.
+    const characters = game.actors.filter(actor => actor.type === "character" &&
+      (game.user.isGM || actor.testUserPermission(game.user, "OBSERVER"))).sort((a, b) => a.name.localeCompare(b.name));
+    const character = characters.find(actor => this.comparisonRank === `pc:${actor.id}`);
+    const comparison = character && actorCombatProfile(character);
+    const target = comparison?.profile ?? referencePC(Math.max(0, rankIndex(rank)));
     const number = new Intl.NumberFormat(game.i18n.lang, {style: "percent", maximumFractionDigits: 1});
-    const rows = (attacker, defender, incoming) => attacker.attacks.flatMap(attack =>
-      attack.shots > 1 ? [{...attack, shots: 1, multiple: true}, {...attack, multiple: true}] : [attack]
+    const powerLabel = a => !a.powerName ? a.name : a.noPP
+      ? sbsI18n("swade-better-setting.CR.PowerPenalty", {name: a.name, penalty: -Math.ceil(a.cost / 2)})
+      : sbsI18n("swade-better-setting.CR.PowerCost", {name: a.name, cost: a.resource?.cost ?? 0});
+    const tactics = (profile.tactics ?? []).map(power => {
+      const {activation, raise} = spellChances(power);
+      return sbsI18n("swade-better-setting.CR.TacticOdds", {name: powerLabel(power), hit: number.format(activation), raise: number.format(raise)});
+    });
+    const rows = (attacker, defender, incoming) => relevantAttacks(attacker.attacks, defender).flatMap(attack =>
+      attack.shots > 1 && attack.mode !== "power" ? [{...attack, shots: 1, multiple: true}, {...attack, multiple: true}] : [attack]
     ).map(attack => {
       const {hit, raise, wound} = attackRating(attack, defender, 0, woundCap);
-      const name = incoming ? MODES[attack.mode] : attack.name;
+      const name = incoming && !character ? MODES[attack.mode] : powerLabel(attack);
       const label = attack.multiple ? sbsI18n("swade-better-setting.CR.AttackDice", {name, count: attack.shots}) : name;
       return {name: label, hit: number.format(hit), raise: number.format(raise),
         wound: number.format(wound), penalized: number.format(attackRating(attack, defender, -2, woundCap).wound)};
     });
-    return {outgoing: rows(profile, target, false), incoming: rows(target, profile, true),
-      warnings: estimate.warnings, rank, parry: target.parry, toughness: target.toughness, armor: target.armor};
+    const defenses = {rank, name: character?.name, parry: target.parry, toughness: target.toughness, armor: target.armor};
+    return {tactics, powerNotes: estimate.powerNotes, outgoing: rows(profile, target, false), incoming: rows(target, profile, true),
+      characters: characters.map(actor => ({id: `pc:${actor.id}`, name: actor.name, selected: actor === character})),
+      defenses: sbsI18n(character ? "swade-better-setting.CR.CharacterDefenses" : "swade-better-setting.CR.ComparisonDefenses", defenses),
+      warnings: [...estimate.warnings, ...(comparison?.warnings ?? []).map(warning => `${character.name} · ${warning}`)]};
   }
 
   async _prepareContext(options) {
@@ -631,7 +676,7 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       return this.renderRating();
     }
     if (input.matches("[data-comparison-rank]")) {
-      this.comparisonRank = RANKS.includes(input.value) ? input.value : undefined;
+      this.comparisonRank = input.value || undefined;
       return this.render({parts: ["build"]});
     }
     if (input.name === "featureType") { this.featureType = input.value; return; }
@@ -650,8 +695,7 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
         row.name = value;
       } else if (entryField === "points") row.points = bounded(Math.trunc(Number(value)) || 0, 0, 999);
       else row[entryField] = value;
-      if (entry === this.signaturePresetEntry) this.signaturePresetEntry = null;
-      this.presetCasting.delete(entry);
+      this.markCastingEdited(entry);
       if (entryField === "trait") this.applyPreset();
       return this.renderDraft();
     }
@@ -753,12 +797,19 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
     return this.renderRating();
   }
 
+  markCastingEdited(id) {
+    if (id === this.signaturePresetEntry) this.signaturePresetEntry = null;
+    this.presetCasting.delete(id);
+  }
+
   async addCasting() {
     const entries = this.draft.spellcasting;
     const names = new Set(Object.values(entries).map(entry => normalizeName(entry.name)));
-    let name = "Spellcasting";
-    for (let suffix = 2; names.has(normalizeName(name)); suffix++) name = `Spellcasting ${suffix}`;
-    addCastingEntry(entries, uid, {name, trait: sbsI18n("swade-better-setting.UI.Spellcasting_0ce3a662d1")});
+    const trait = sbsI18n("swade-better-setting.UI.Spellcasting_0ce3a662d1");
+    let name = trait;
+    for (let suffix = 2; names.has(normalizeName(name)); suffix++) name = `${trait} ${suffix}`;
+    addCastingEntry(entries, uid, {name, trait});
+    this.applyPreset();
     await this.renderDraft();
   }
 
@@ -768,7 +819,9 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       return;
     }
     delete this.draft.spellcasting[id];
+    this.markCastingEdited(id);
     if (this.draft.signatureEntry === id) this.draft.signatureEntry = null;
+    this.applyPreset();
     await this.renderDraft();
   }
 
@@ -789,13 +842,16 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
     const choices = [...skills.values()].sort((a, b) => a.name.localeCompare(b.name));
     if (entry) choices.unshift(...Object.entries(attributeLabels()).map(([key, name]) => ({key: `attribute:${key}`, name, detail: sbsI18n("swade-better-setting.UI.Attribute_1d289028b7")})));
     return this.openPicker(entry ? sbsI18n("swade-better-setting.UI.Choosecastingtrait_fa422539f1") : sbsI18n("swade-better-setting.UI.Chooseaskill_70a5cc6292"), choices, (_key, {name}) => {
-      if (entry) this.draft.spellcasting[entry].trait = name;
+      if (entry) {
+        this.markCastingEdited(entry);
+        this.draft.spellcasting[entry].trait = name;
+      }
       else if (attack) this.features.find(item => item._id === attack).system.actions.trait = name;
       else {
         this.draft[path] = name;
         this.edited.add(path);
       }
-      this.removed.delete(slug(name));
+      this.removed.delete(this.skillKey(name));
       this.applyPreset();
       return this.renderDraft();
     });
@@ -946,15 +1002,16 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
     const indexed = await itemChoices("power", {generate: true});
     if (!this.element?.isConnected || !draft.spellcasting[entry.id]) return;
     const actor = new Actor(this.source({preview: true}));
-    const baseline = estimateActor(actor);
+    const baseline = withCombatContribution(estimateActor(actor), draft.combatContribution);
     const tier = Math.max(0, rankIndex(draft.rank));
     const rankBudget = advancementStrength(tier * 4, baseline.woundCap) / (draft.wildcard ? 1 : 4);
     const ceiling = Math.max(baseline.strength, draft.cr === null
       ? Math.max(rankBudget, baseline.strength * 1.2) : advancementStrength(draft.cr, baseline.woundCap));
     const trait = actorTrait(actor, findAttackTrait(actor, entry.trait));
     const spendPP = usesPP(entry);
-    const canCast = cost => spendPP ? cost <= entry.points : traitAtLeast(trait, 4 + Math.ceil(cost / 2)) >= (draft.wildcard ? .45 : .25);
-    const existing = this.features.filter(item => item.type === "power");
+    const canCast = (cost, system) => spendPP ? system.innate && system.swid !== "destroy-undead" || cost <= entry.points
+      : traitAtLeast(trait, 4 + Math.ceil(cost / 2)) >= (draft.wildcard ? .45 : .25);
+    const existing = [...this.features, ...this.ancestry?.items ?? []].filter(item => item.type === "power");
     if (draft.mode === "power" && draft.damage) existing.push({name: draft.attackName});
     const criteria = {rank: draft.rank, theme, existing, canCast};
     const candidates = powerCandidates(indexed, criteria);
@@ -963,7 +1020,12 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
     const limit = bounded(Math.trunc(Number(count)) || 1, 1, 6);
     const selected = [];
     const examined = Math.min(30, candidates.length);
+    let lastYield = performance.now();
     for (let i = 0; i < examined && selected.length < limit; i++) {
+      if (performance.now() - lastYield > 20) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        lastYield = performance.now();
+      }
       const first = selected.length % 2 ? support : attacks;
       const pool = first.length ? first : first === support ? attacks : support;
       const [choice] = pool.splice(Math.floor(Math.random() * pool.length), 1);
@@ -972,14 +1034,15 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       catch (error) { console.warn(`${MODULE_ID} | Could not read power ${choice.key}`, error); continue; }
       if (!this.element?.isConnected || !draft.spellcasting[entry.id]) return;
       if (!powerCandidates([item], criteria).length) continue;
-      if (item.system.damage) {
+      {
         const preview = new Actor(this.source({preview: true, extraPowers: [...selected, item], entryId: entry.id}));
-        const rating = estimateActor(preview);
-        if (rating.strength > ceiling || !rating.profile.attacks.some(attack => attack.name === item.name && attack.mode === "power")) continue;
+        const rating = withCombatContribution(estimateActor(preview), draft.combatContribution);
+        if (rating.strength > ceiling || item.system.damage && ![...rating.profile.attacks, ...rating.profile.tactics ?? []]
+          .some(action => action.powerName === item.name)) continue;
       }
       selected.push(item);
     }
-    const present = new Set(this.features.filter(item => item.type === "power").map(powerKey));
+    const present = new Set([...this.features, ...this.ancestry?.items ?? []].filter(item => item.type === "power").map(powerKey));
     const added = selected.filter(item => !present.has(powerKey(item)));
     if (!added.length) return ui.notifications.info(sbsI18n("swade-better-setting.UI.Nomatchingpowersfitthisentry_f7fdb6a079"));
     for (const item of added) {

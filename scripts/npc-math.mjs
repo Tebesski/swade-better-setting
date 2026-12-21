@@ -119,6 +119,9 @@ export function damageOutcomes({dice, flat}, toughness, maxWounds) {
 }
 
 export function attackTrait(attack, target, penalty) {
+  // An area attack aims at a spot, not the individual under the template.
+  if (attack.mode === "power") penalty -= target.ward ?? 0;
+  if (attack.area) return {...attack.trait, modifier: (attack.trait.modifier ?? 0) + penalty};
   const defense = target.attackModifiers?.[attack.rangedPower ? "ranged" : attack.mode] ?? 0;
   return {...attack.trait, modifier: (attack.trait.modifier ?? 0) + penalty + target.scale - attack.scale + defense};
 }
@@ -126,23 +129,27 @@ export function attackTrait(attack, target, penalty) {
 export const attackTargetNumber = (attack, target) => attack.mode === "melee" ? target.parry : 4;
 
 export function hitDamage(attack, target, woundCap, soak) {
-  if ((target.heavyArmor && !attack.heavyWeapon) || (attack.tinyMelee && (target.scale >= -2 || target.toughness > 1))) {
+  if (attack.undeadOnly && !target.undead || (target.heavyArmor && !attack.heavyWeapon) || (attack.tinyMelee && (target.scale >= -2 || target.toughness > 1))) {
     const miss = Float64Array.of(1, 0);
     return {normal: miss, raised: miss};
   }
   const toughness = target.toughness - bounded(attack.ap ?? 0, 0, Math.max(0, target.armor));
-  const damage = {dice: [...attack.damage.dice, ...(target.damageModifier?.dice ?? [])], flat: attack.damage.flat + (target.damageModifier?.flat ?? 0)};
-  const raisedDamage = {...damage, dice: [...damage.dice, ...(attack.tinyMelee ? [] : attack.raiseDice ?? [6])]};
+  const incoming = base => ({dice: [...base.dice, ...(target.damageModifier?.dice ?? [])],
+    flat: base.flat + (target.damageModifier?.flat ?? 0) - (attack.mode === "power" ? target.ward ?? 0 : 0)});
+  const damage = incoming(attack.damage);
+  const raisedDamage = attack.raisedDamage ? incoming(attack.raisedDamage) :
+    {...damage, dice: [...damage.dice, ...(attack.tinyMelee ? [] : attack.raiseDice ?? [6])]};
   const threshold = target.wounds + 1;
   // Keep distinct overkill results until their chance of being Soaked falls below the tail tolerance.
   const vigorDice = soak && target.bennies > 0 ? [target.vigor.sides, target.vigor.wild].filter(sides => sides > 1) : [];
   const soakTail = vigorDice.length ? Math.max(0, Math.ceil((diceTail(vigorDice) + (target.vigor.modifier ?? 0)) / 4)) : 0;
-  const highest = Math.max(1, Math.floor((diceTail(raisedDamage.dice) + raisedDamage.flat - toughness) / 4));
+  const highest = Math.max(1, ...[damage, raisedDamage].map(d => Math.floor((diceTail(d.dice) + d.flat - toughness) / 4)));
   const max = woundCap || Math.min(highest, threshold + soakTail);
   return {normal: damageOutcomes(damage, toughness, max), raised: damageOutcomes(raisedDamage, toughness, max)};
 }
 
 export function hitChances(attack, target, penalty) {
+  if (attack.undeadOnly) return {activation: 1, hit: Number(!!target.undead), raise: 0};
   const trait = attackTrait(attack, target, penalty);
   const tn = attackTargetNumber(attack, target);
   // One arcane roll decides both activation and accuracy. A target-side bonus
@@ -151,6 +158,11 @@ export function hitChances(attack, target, penalty) {
     modifier: (attack.trait.modifier ?? 0) + penalty}, 4) : 1;
   const hit = Math.min(activation, traitAtLeast(trait, tn));
   const raise = Math.min(activation, traitAtLeast(trait, tn + 4));
+  if (attack.rerollMiss) {
+    const critical = trait.wild ? 1 / (trait.sides * trait.wild) : (trait.extraCritChance ?? 1) / trait.sides;
+    const retry = Math.max(0, 1 - hit - critical);
+    return {activation, hit: hit * (1 + retry), raise: raise * (1 + retry)};
+  }
   return {activation, hit, raise};
 }
 
@@ -228,37 +240,59 @@ function dieKinds(sides, modifier, tn) {
     .concat({kind: one, one: 1, chance: 1 / sides}).filter(kind => kind.chance > 0);
 }
 
-export function volleyOdds({sides, modifier = 0, wild = 0, extraCritChance = 1}, tn, shots) {
+export function volleyOdds({sides, modifier = 0, wild = 0, extraCritChance = 1}, tn, shots, rerollMiss = false) {
   if (sides === 1) return [{hits: 0, raises: 0, chance: 1}]; // Fixed Tiny Strength is not rolled.
-  const outcomes = dieKinds(sides, modifier, tn);
-  let pool = new Map([["0,0,0", 1]]);
+  // Each digit holds a count from 0 through shots. Integer addition combines
+  // counts without allocating or parsing strings inside the probability tree.
+  const base = shots + 1, square = base * base;
+  const outcomes = dieKinds(sides, modifier, tn).map(die => ({
+    delta: (die.kind === 1 ? 1 : die.kind === 2 ? base : 0) + die.one * square, chance: die.chance
+  }));
+  let pool = new Map([[0, 1]]);
   for (let shot = 0; shot < shots; shot++) {
     const next = new Map();
     for (const [key, mass] of pool) {
-      const [hit, raise, ones] = key.split(",").map(Number);
-      for (const die of outcomes) mergeProbability(next, `${hit + Number(die.kind === 1)},${raise + Number(die.kind === 2)},${ones + die.one}`, mass * die.chance);
+      for (const die of outcomes) mergeProbability(next, key + die.delta, mass * die.chance);
     }
     pool = next;
   }
   const result = new Map();
   const wildOutcomes = wild ? dieKinds(wild, modifier, tn) : [{kind: 0, one: 0, chance: 1}];
+  let criticalMass = 0;
   for (const [key, mass] of pool) {
+    const ones = Math.floor(key / square);
     for (const die of wildOutcomes) {
-      let [hit, raise, ones] = key.split(",").map(Number);
+      let hit = key % base, raise = Math.floor(key / base) % base;
       const critical = wild ? Number(die.one && (ones + 1) * 2 > shots + 1) : ones * 2 > shots ? extraCritChance : 0;
       const chance = mass * die.chance;
-      if (critical) mergeProbability(result, "0,0", chance * critical);
+      criticalMass += chance * critical;
+      if (critical) mergeProbability(result, 0, chance * critical);
       if (critical === 1) continue;
       // The Wild Die replaces the lowest Shooting result only if it improves it.
       if (hit + raise < shots) { hit += Number(die.kind === 1); raise += Number(die.kind === 2); }
       else if (hit && die.kind === 2) { hit--; raise++; }
-      mergeProbability(result, `${hit},${raise}`, chance * (1 - critical));
+      mergeProbability(result, hit + base * raise, chance * (1 - critical));
     }
   }
-  return [...result].map(([key, chance]) => {
-    const [hits, raises] = key.split(",").map(Number);
-    return {hits, raises, chance};
-  });
+  // The reroll replaces the whole pool. Keep partial hits and critical failures.
+  const retry = rerollMiss ? Math.max(0, (result.get(0) ?? 0) - criticalMass) : 0;
+  return [...result].map(([key, chance]) => ({hits: key % base, raises: Math.floor(key / base),
+    chance: chance * (1 + retry) - (key === 0 ? retry : 0)}));
+}
+
+// For a multi-bolt cast the best casting die must activate the power before
+// any hits count. A miss due to cover still spends the full cost.
+export function attackVolley(attack, target, penalty) {
+  const trait = attackTrait(attack, target, penalty - (attack.recoil ? 2 : 0));
+  const tn = attackTargetNumber(attack, target);
+  if (attack.mode !== "power") return volleyOdds(trait, tn, attack.shots, attack.rerollMiss);
+  const casting = {...attack.trait, modifier: (attack.trait.modifier ?? 0) + penalty};
+  const failure = volleyOdds(casting, 4, attack.shots).find(v => !v.hits && !v.raises)?.chance ?? 0;
+  const results = volleyOdds({...trait, modifier: Math.min(casting.modifier, trait.modifier)}, tn, attack.shots);
+  const miss = results.find(v => !v.hits && !v.raises);
+  if (miss) miss.chance = Math.max(0, miss.chance - failure);
+  if (failure) results.push({hits: 0, raises: 0, chance: failure, failed: true});
+  return results;
 }
 
 export function attackRating(attack, target, penalty = 0, woundCap = 0) {
@@ -268,27 +302,45 @@ export function attackRating(attack, target, penalty = 0, woundCap = 0) {
     const {pressure, wound} = impact(states, target);
     return {hit, raise, wound, pressure, activation};
   }
-  const trait = attackTrait(attack, target, penalty - (attack.recoil ? 2 : 0));
-  const volleys = volleyOdds(trait, attackTargetNumber(attack, target), attack.shots);
+  const volleys = attackVolley(attack, target, penalty);
   const {normal, raised} = hitDamage(attack, target, woundCap, false);
   const states = new Map();
+  // Volleys with the same prefix share their distribution of Wounds and Shaken.
+  const branches = [[new Map([[0, 1]])]];
+  function branchFor(hits, raises) {
+    const row = branches[hits] ??= [];
+    return row[raises] ??= raises
+      ? applyHit(branchFor(hits, raises - 1), raised, target)
+      : applyHit(branchFor(hits - 1, 0), normal, target);
+  }
   for (const volley of volleys) {
-    let branch = new Map([[0, 1]]);
-    for (let hit = 0; hit < volley.hits; hit++) branch = applyHit(branch, normal, target);
-    for (let raise = 0; raise < volley.raises; raise++) branch = applyHit(branch, raised, target);
+    const branch = branchFor(volley.hits, volley.raises);
     for (const [state, chance] of branch) mergeProbability(states, state, chance * volley.chance);
   }
-  return {...impact(states, target), hit: volleys.reduce((p, row) => p + (row.hits || row.raises ? row.chance : 0), 0),
+  return {...impact(states, target), activation: 1 - (volleys.find(v => v.failed)?.chance ?? 0), hit: volleys.reduce((p, row) => p + (row.hits || row.raises ? row.chance : 0), 0),
     raise: volleys.reduce((p, row) => p + (row.raises ? row.chance : 0), 0)};
+}
+
+// AP past the target's armor and Heavy Weapon against ordinary armor do
+// nothing. Keep the cheapest equivalent cast before evaluating dice trees.
+export function relevantAttacks(attacks, target) {
+  const options = new Map();
+  for (const a of attacks) {
+    if (!a.powerName) { options.set(a, a); continue; }
+    const key = JSON.stringify([a.powerName, a.resource?.key, a.trait, a.damage, a.raiseDice, a.raisedDamage,
+      a.shots, Math.min(a.ap, target.armor), target.heavyArmor && a.heavyWeapon, a.area, a.rangedPower, a.undeadOnly]);
+    if (!options.has(key) || options.get(key).cost > a.cost) options.set(key, a);
+  }
+  return [...options.values()];
 }
 
 // The benchmark opponent keeps attacking throughout the four exchanges. Its damage
 // transitions are independent of which power the NPC buys on its own turn.
-function benchmarkOutput(profile, opponent, woundCap, initialState, afterRound, woundsOf, turnsAtWounds) {
+function benchmarkOutput(profile, opponent, woundCap, initialState, turnOptions, woundsOf, turnsAtWounds) {
   const pools = [...new Map(profile.attacks.filter(a => a.resource).map(a => [a.resource.key, a.resource.capacity])).entries()];
   const poolIndex = new Map(pools.map(([key], i) => [key, i]));
   const maxCosts = pools.map(() => 0);
-  const moves = profile.attacks.map(attack => {
+  const moves = relevantAttacks(profile.attacks, opponent).map(attack => {
     const pool = poolIndex.get(attack.resource?.key);
     const cost = attack.resource?.cost ?? 0;
     if (pool !== undefined) maxCosts[pool] = Math.max(maxCosts[pool], cost);
@@ -300,7 +352,7 @@ function benchmarkOutput(profile, opponent, woundCap, initialState, afterRound, 
       const penalty = -woundPenalty(profile, wounds);
       const ratings = moves.map(({attack, pool, cost}) => {
         let rating = attackRating(attack, opponent, penalty, woundCap);
-        if (attack.shots > 1) {
+        if (attack.shots > 1 && attack.mode !== "power") {
           const single = attackRating({...attack, shots: 1}, opponent, penalty, woundCap);
           if (single.pressure > rating.pressure) rating = single;
         }
@@ -325,17 +377,24 @@ function benchmarkOutput(profile, opponent, woundCap, initialState, afterRound, 
     const key = `${rounds}/${state}/${available}`;
     if (futureValues.has(key)) return futureValues.get(key);
     let value = 0;
-    for (const [next, probability] of afterRound(state)) {
-      const result = next % 2 ? future(rounds - 1, next, available) : bestAction(rounds, next, available);
-      value += probability * result;
+    for (const turn of turnOptions(state)) {
+      const result = turn.state % 2 ? continuation(rounds, turn.ends, available) : bestAction(rounds, turn, available);
+      value += turn.probability * result;
     }
     futureValues.set(key, value);
     return value;
   }
-  function bestAction(rounds, state, budget) {
-    const key = `${rounds}/${state}/${budget}`;
+  // Choose a cast before observing any incoming attack still due this round.
+  function continuation(rounds, ends, budget) {
+    if (rounds === 1) return 0;
+    let value = 0;
+    for (const [end, chance] of ends) value += chance * future(rounds - 1, end, budget);
+    return value;
+  }
+  function bestAction(rounds, {state, first, ends}, budget) {
+    const key = `${rounds}/${state}/${first}/${budget}`;
     if (actionValues.has(key)) return actionValues.get(key);
-    const unspent = future(rounds - 1, state, budget);
+    const unspent = continuation(rounds, ends, budget);
     let best = unspent;
     for (const {pressure, activation, pool, cost} of options(woundsOf(state))) {
       // Even with this cast for free, later, weaker options cannot improve the best plan.
@@ -348,10 +407,10 @@ function benchmarkOutput(profile, opponent, woundCap, initialState, afterRound, 
       const next = budget.slice();
       next[pool] -= cost;
       let value = pressure;
-      if (activation) value += activation * future(rounds - 1, state, next);
+      if (activation) value += activation * continuation(rounds, ends, next);
       if (activation < 1) {
         next[pool] = budget[pool] - Math.min(1, cost);
-        value += (1 - activation) * future(rounds - 1, state, next);
+        value += (1 - activation) * continuation(rounds, ends, next);
       }
       best = Math.max(best, value);
     }
@@ -361,18 +420,15 @@ function benchmarkOutput(profile, opponent, woundCap, initialState, afterRound, 
   return future(ROUNDS, initialState, pools.map(([, capacity]) => capacity));
 }
 
-export function combatEstimate(profile, {woundCap = 0, opponent = STANDARD} = {}) {
-  const maxHitsPerRound = Math.max(1, ...opponent.attacks.map(attack => attack.shots ?? 1));
-  const maxBennies = bounded(profile.bennies, 0, ROUNDS * maxHitsPerRound);
+function exchangeModel(profile, opponent, woundCap, firstChance, maxBennies) {
   const key = (wounds, bennies, shaken) => (wounds * (maxBennies + 1) + bennies) * 2 + Number(shaken);
   const woundsOf = state => Math.floor(state / (2 * (maxBennies + 1)));
   const benniesOf = state => Math.floor(state / 2) % (maxBennies + 1);
   const incoming = opponent.attacks.flatMap(attack => {
     const weight = 1 / opponent.attacks.length;
     if (!(attack.shots > 1)) return [{weight, hits: [strike(attack, profile, 0, woundCap, {soak: true}).outcomes]}];
-    const trait = attackTrait(attack, profile, attack.recoil ? -2 : 0);
     const {normal, raised} = hitDamage(attack, profile, woundCap, true);
-    return volleyOdds(trait, attackTargetNumber(attack, profile), attack.shots).map(({hits, raises, chance}) => ({
+    return attackVolley(attack, profile, 0).map(({hits, raises, chance}) => ({
       weight: weight * chance, hits: [...Array(hits).fill(normal), ...Array(raises).fill(raised)]
     }));
   });
@@ -395,7 +451,7 @@ export function combatEstimate(profile, {woundCap = 0, opponent = STANDARD} = {}
       }
     }
   }
-  function afterRound(state) {
+  function receiveAttack(state) {
     if (incomingStates.has(state)) return incomingStates.get(state);
     const hitStates = new Map();
     if (!incoming.length) hitStates.set(state, 1);
@@ -408,36 +464,285 @@ export function combatEstimate(profile, {woundCap = 0, opponent = STANDARD} = {}
       }
       for (const [end, mass] of branch) mergeProbability(hitStates, end, mass);
     }
-    const next = new Map();
-    for (const [end, mass] of hitStates) {
-      if (end % 2) {
-        const recovered = mass * recoveryOdds(profile, woundsOf(end));
-        if (recovered) mergeProbability(next, end - 1, recovered);
-        if (recovered < mass) mergeProbability(next, end, mass - recovered);
-      } else mergeProbability(next, end, mass);
-    }
-    incomingStates.set(state, next);
-    return next;
+    incomingStates.set(state, hitStates);
+    return hitStates;
   }
-  const start = key(0, maxBennies, false);
+  // Re-deal initiative each round. Recover only at the start of this actor's
+  // turn. A combatant acting first still contributes if taken out later.
+  const turnsByState = new Map();
+  function turnOptions(state) {
+    if (turnsByState.has(state)) return turnsByState.get(state);
+    const turns = [];
+    function addTurn(atTurn, probability, first) {
+      if (probability > 0) turns.push({state: atTurn, probability, first,
+        ends: first ? receiveAttack(atTurn) : [[atTurn, 1]]});
+    }
+    function recover(atTurn, mass, first) {
+      const shaken = atTurn % 2;
+      const recovered = shaken ? mass * recoveryOdds(profile, woundsOf(atTurn)) : mass;
+      addTurn(atTurn - shaken, recovered, first);
+      addTurn(atTurn, mass - recovered, first);
+    }
+    if (firstChance > 0) recover(state, firstChance, true);
+    if (firstChance < 1) for (const [hit, chance] of receiveAttack(state)) recover(hit, chance * (1 - firstChance), false);
+    turnsByState.set(state, turns);
+    return turns;
+  }
+  const heal = (state, amount) => key(Math.max(0, woundsOf(state) - amount), benniesOf(state), !!(state % 2));
+  return {start: key(0, maxBennies, false), woundsOf, turnOptions, receiveAttack, heal};
+}
+
+export function combatEstimate(profile, {woundCap = 0, opponent = STANDARD, firstChance = .5} = {}) {
+  const maxHitsPerRound = Math.max(1, ...opponent.attacks.map(attack => attack.shots ?? 1));
+  const maxBennies = bounded(profile.bennies, 0, ROUNDS * maxHitsPerRound);
+  const model = exchangeModel(profile, opponent, woundCap, firstChance, maxBennies);
+  const {start, woundsOf, turnOptions} = model;
+  if (profile.tactics?.length) return tacticalBenchmark(profile, opponent, woundCap, firstChance, maxBennies, model);
   const turnsAtWounds = new Map();
   let states = new Map([[start, 1]]), turns = 0;
   for (let round = 0; round < ROUNDS; round++) {
     const next = new Map();
-    for (const [state, mass] of states) for (const [end, probability] of afterRound(state)) {
-      mergeProbability(next, end, mass * probability);
-    }
-    for (const [end, mass] of next) {
-      if (end % 2) continue;
-      turns += mass;
-      mergeProbability(turnsAtWounds, woundsOf(end), mass);
+    for (const [state, mass] of states) for (const turn of turnOptions(state)) {
+      const weight = mass * turn.probability;
+      if (!(turn.state % 2)) {
+        turns += weight;
+        mergeProbability(turnsAtWounds, woundsOf(turn.state), weight);
+      }
+      for (const [end, chance] of turn.ends) mergeProbability(next, end, weight * chance);
     }
     states = next;
   }
   const survival = [...states.values()].reduce((total, probability) => total + probability, 0);
-  const output = benchmarkOutput(profile, opponent, woundCap, start, afterRound, woundsOf, turnsAtWounds);
+  const output = benchmarkOutput(profile, opponent, woundCap, start, turnOptions, woundsOf, turnsAtWounds);
   const score = output + (profile.attacks.length ? .1 * turns : 0);
   return {score, turns, output, survival};
+}
+
+// Each tactic is a possible action, never an always-on bonus for knowing a spell.
+// Results are plain profiles so the deterministic benchmark and forecast agree.
+export function tacticalOptions(profile) {
+  return (profile.tactics ?? []).flatMap(power => {
+    if (power.kind === "deflection") return ["melee", "ranged"].map(mode => ({...power, mode}));
+    if (power.kind === "smite" || power.kind === "boost") return profile.attacks.flatMap((attack, index) =>
+      attack.mode === "power" || attack.unarmed && power.kind === "smite" ? [] : [{...power, index}]);
+    return [power];
+  });
+}
+
+export function applyTactic(profile, power, raised) {
+  const steps = raised ? 2 : 1;
+  const value = 2 * (steps + Number(!!power.greater));
+  const defense = {...profile.attackModifiers};
+  switch (power.kind) {
+    case "protection": return {...profile, toughness: profile.toughness + 2, armor: profile.armor + (raised ? 0 : 2)};
+    case "ward": return {...profile, ward: value};
+    case "deflection":
+    case "invisibility":
+      for (const mode of ["melee", "ranged", "power"]) {
+        if (power.kind === "invisibility") defense[mode] = (defense[mode] ?? 0) - value - 2;
+        else if (mode === power.mode || raised && mode !== "power") defense[mode] = (defense[mode] ?? 0) - 2;
+      }
+      return {...profile, attackModifiers: defense};
+    case "smite":
+    case "boost": return {...profile, attacks: profile.attacks.map((a, i) => {
+      if (i !== power.index) return a;
+      if (power.kind === "smite") return {...a, heavyWeapon: a.heavyWeapon || !!power.greater && (!power.heavyOnRaise || raised),
+        damage: {...a.damage, flat: a.damage.flat + value}};
+      const next = a.trait.sides + 2 * steps;
+      return {...a, rerollMiss: !!(a.rerollMiss || power.greater), trait: {...a.trait, sides: Math.min(next, 12),
+        modifier: (a.trait.modifier ?? 0) + Math.max(0, (next - 12) / 2)}};
+    })};
+    default: return profile;
+  }
+}
+
+export function spellChances(power, penalty = 0, ward = 0) {
+  const die = {...power.trait, modifier: (power.trait.modifier ?? 0) - penalty};
+  const activation = traitAtLeast(die, 4);
+  return {activation, hit: ward ? traitAtLeast(die, 4 + ward) : activation, raise: traitAtLeast(die, 8 + ward)};
+}
+
+export function resistance(profile, penalty = 0) {
+  const vigor = profile.resistVigor ?? profile.vigor;
+  return traitAtLeast({...vigor, modifier: (vigor.modifier ?? 0) - penalty}, 4);
+}
+
+// One optional setup attempt in four exchanges. Each branch pays for the cast
+// before choosing later attacks. Wounds, Shaken, remaining Bennies and PP carry
+// forward. A spell may change the incoming hit distribution mid-round.
+function tacticalBenchmark(profile, opponent, cap, firstChance, maxBennies, model) {
+  const tactics = tacticalOptions(profile);
+  const pools = new Map();
+  for (const {resource} of [...profile.attacks, ...tactics]) if (resource) pools.set(resource.key, resource.capacity);
+  const poolIndex = new Map([...pools.keys()].map((key, i) => [key, i]));
+  const single = pools.size <= 1;
+  const payable = (budget, r) => !r || (single ? budget : budget[poolIndex.get(r.key)]) >= r.cost;
+  function spend(budget, r, success) {
+    if (!r) return budget;
+    const cost = success ? r.cost : Math.min(1, r.cost);
+    if (single) return budget - cost;
+    const next = budget.slice();
+    next[poolIndex.get(r.key)] -= cost;
+    return next;
+  }
+  const choices = new Map();
+  function attacksAt(actor, penalty) {
+    if (!choices.has(actor)) choices.set(actor, new Map());
+    const cache = choices.get(actor);
+    if (!cache.has(penalty)) {
+      const options = relevantAttacks(actor.attacks, opponent).map(attack => {
+        let rating = attackRating(attack, opponent, -penalty, cap);
+        if (attack.shots > 1 && attack.mode !== "power") {
+          const single = attackRating({...attack, shots: 1}, opponent, -penalty, cap);
+          if (single.pressure > rating.pressure) rating = single;
+        }
+        return {pressure: rating.pressure, activation: rating.activation ?? 1, resource: attack.resource};
+      });
+      // Drop choices dominated even after accounting for a cheaper failed cast.
+      options.sort((a,b) => b.pressure - a.pressure || (a.resource?.cost ?? 0) - (b.resource?.cost ?? 0));
+      cache.set(penalty, options.filter((a, i) => a.pressure > 0 && !options.slice(0, i).some(b =>
+        !b.resource || a.resource?.key === b.resource.key && b.resource.cost <= a.resource.cost &&
+          (b.resource.cost <= 1 || b.activation <= a.activation))));
+    }
+    return cache.get(penalty);
+  }
+  const plain = {id: 0, actor: profile, model};
+  const variants = new Map();
+  function outcome(index, raised) {
+    if (["field", "confusion", "stun"].includes(tactics[index].kind)) raised = false;
+    const id = 2 * index + 1 + Number(raised);
+    if (variants.has(id)) return variants.get(id);
+    const power = tactics[index];
+    const actor = applyTactic(profile, power, raised);
+    const effect = {id, actor, model, power, raised};
+    variants.set(id, effect);
+    if (power.kind === "field") {
+      const melee = opponent.attacks.filter(a => a.mode === "melee").length / (opponent.attacks.length || 1);
+      effect.tick = melee * attackPressure(hitDamage(power.attack, opponent, cap, false).normal, opponent);
+    } else if (power.kind === "blind" || power.kind === "confusion") {
+      const penalty = power.kind === "blind" && raised ? 4 : 2;
+      const enemy = {...opponent, attacks: opponent.attacks.map(a => ({...a,
+        trait: {...a.trait, modifier: (a.trait.modifier ?? 0) - penalty}}))};
+      effect.model = exchangeModel(profile, enemy, cap, firstChance, maxBennies);
+      if (power.kind === "blind") {
+        const malus = power.strong ? 2 : 0;
+        const success = resistance(opponent, malus), clear = raised ? resistance(opponent, malus + 4) : success;
+        effect.recovery = [[effect, 1 - success], [outcome(index, false), success - clear], [plain, clear]];
+      } else {
+        effect.recovery = [[plain, 1]];
+        // Distracted ends after the first turn. A failed Spirit roll leaves
+        // Shaken in place, without granting a wound or renewing Distracted.
+        if (power.greater) {
+          effect.recover = traitAtLeast(opponent.spirit, 6);
+          effect.failedRecovery = {actor: profile, model, recover: traitAtLeast(opponent.spirit, 4), recovery: [[plain, 1]]};
+        }
+      }
+    } else if (actor !== profile && power.kind !== "smite" && power.kind !== "boost") {
+      effect.model = exchangeModel(actor, opponent, cap, firstChance, maxBennies);
+    }
+    return effect;
+  }
+
+  const zero = () => ({output: 0, turns: 0, survival: 0});
+  function add(result, weight, branch) {
+    result.output += weight * branch.output;
+    result.turns += weight * branch.turns;
+    result.survival += weight * branch.survival;
+  }
+  const credit = profile.attacks.length ? .1 : 0;
+  const score = result => result.output + credit * result.turns;
+  const phases = {start: 0, before: 1, act: 2, after: 3, last: 4};
+  const endOfFight = {output: 0, turns: 0, survival: 1};
+  const stride = (profile.wounds + 1) * (maxBennies + 1) * 2;
+  function solve(n, state, budget, effect, left, spent, phase) {
+    if (!n) return endOfFight;
+    left = effect === plain ? 0 : Math.min(n, left);
+    const slot = (((n * (ROUNDS + 1) + left) * 2 + Number(spent)) * 5 + phases[phase]) * stride + state;
+    const row = (effect.memo ??= new Map());
+    const key = single && Number.isSafeInteger(budget) && budget < 65536
+      ? slot * 65536 + budget : slot + "/" + budget;
+    const cached = row.get(key);
+    if (cached) return cached;
+    let best = zero();
+    const next = (nextState, funds, active, time, used, stage) => {
+      const end = stage === "end";
+      const remaining = time - Number(end);
+      return solve(n - Number(end), nextState, funds, remaining > 0 ? active : plain,
+        Math.max(0, remaining), used, end ? "start" : stage);
+    };
+    if (phase === "start") {
+      if (firstChance) add(best, firstChance, solve(n, state, budget, effect, left, spent, "act"));
+      if (firstChance < 1) add(best, 1 - firstChance, solve(n, state, budget, effect, left, spent, "before"));
+    } else if (phase === "before" || phase === "after") {
+      const stage = phase === "before" ? "last" : "end";
+      const stun = effect.power?.kind === "stun";
+      const recover = stun ? resistance(opponent) : effect.recover ?? 1;
+      if (recover < 1) add(best, 1 - recover, next(state, budget, effect.failedRecovery ?? effect, left, spent, stage));
+      for (const [end, chance] of effect.model.receiveAttack(state)) {
+        for (const [active, probability] of effect.recovery ?? [[stun ? plain : effect, 1]]) {
+          if (probability) add(best, recover * chance * probability, next(end, budget, active, left, spent, stage));
+        }
+      }
+    } else {
+      const wounds = model.woundsOf(state);
+      const penalty = woundPenalty(profile, wounds);
+      const stage = phase === "act" ? "after" : "end";
+      const finish = (end, funds, active = effect, time = left, used = spent) => next(end, funds, active, time, used, stage);
+      const recover = state % 2 ? recoveryOdds(profile, wounds) : 1;
+      const ready = state - state % 2;
+      const unspent = finish(ready, budget);
+      best = {...unspent};
+      for (const {pressure, activation, resource} of attacksAt(effect.actor, penalty)) {
+        if (pressure + score(unspent) <= score(best)) break;
+        if (!payable(budget, resource)) continue;
+        if (n === 1 || !resource) {
+          best = {...unspent, output: unspent.output + pressure};
+          break;
+        }
+        const action = {...zero(), output: pressure};
+        add(action, activation, finish(ready, spend(budget, resource, true)));
+        if (activation < 1) add(action, 1 - activation, finish(ready, spend(budget, resource, false)));
+        if (score(action) > score(best)) best = action;
+      }
+      if (!spent) for (const [index, power] of tactics.entries()) {
+        const {resource, kind} = power;
+        if (!payable(budget, resource) || kind === "healing" && !wounds || n === 1 && kind !== "field") continue;
+        const control = kind === "stun" || kind === "blind" || kind === "confusion";
+        const {activation, hit, raise} = spellChances(power, penalty, control ? opponent.ward : 0);
+        const action = zero();
+        const paid = spend(budget, resource, true);
+        add(action, 1 - activation, finish(ready, spend(budget, resource, false), plain, 0, true));
+        if (hit < activation) add(action, activation - hit, finish(ready, paid, plain, 0, true));
+        for (const raised of [false, true]) {
+          const chance = raised ? raise : hit - raise;
+          if (!chance) continue;
+          if (kind === "healing") {
+            add(action, chance, finish(model.heal(ready, raised ? 2 : 1), paid, plain, 0, true));
+            continue;
+          }
+          const active = outcome(index, raised);
+          const resisted = kind === "stun" ? resistance(opponent, raised ? 2 : 0) : 0;
+          if (resisted) add(action, chance * resisted, finish(ready, paid, plain, 0, true));
+          const time = control ? ROUNDS + 1 : power.duration;
+          add(action, chance * (1 - resisted), finish(ready, paid, active, time, true));
+          action.output += chance * (active.tick ?? 0);
+        }
+        if (score(action) > score(best)) best = action;
+      }
+      best.turns++;
+      if (recover < 1) {
+        const mixed = zero();
+        add(mixed, recover, best);
+        add(mixed, 1 - recover, finish(state, budget));
+        best = mixed;
+      }
+      best.output += effect.tick ?? 0;
+    }
+    row.set(key, best);
+    return best;
+  }
+  const result = solve(ROUNDS, model.start, single ? pools.values().next().value ?? 0 : [...pools.values()], plain, 0, false, "start");
+  return {...result, score: score(result)};
 }
 
 export function referencePC(rank) {

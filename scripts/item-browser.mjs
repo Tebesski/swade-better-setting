@@ -3,7 +3,7 @@ import {MODULE_ID, normalizeName} from "./skills.mjs";
 import {npcNameSearch} from "./bestiary-data.mjs";
 import {GEAR_TYPES, matchesItemFacet, parseBulkBound, typeMatches} from "./item-browser-data.mjs";
 import {loadItemCatalog} from "./item-browser-catalog.mjs";
-import {visibleBrowserEffect} from "./compendium-sources.mjs";
+import {sourceFilterNames, visibleBrowserEffect} from "./compendium-sources.mjs";
 import {openInventoryItemBuilder} from "./improvised-weapons.mjs";
 import {addEffectToActor} from "./token-drops.mjs";
 import {excludedSettingItems, inSetting} from "./setting-availability.mjs";
@@ -162,6 +162,7 @@ class ItemBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
         }
       }
     }
+    this.availableSources = sourceFilterNames(this.availableSources, game);
     if (this.kind === "gear") for (const type of GEAR_TYPES) {
       if (CONFIG.Item.dataModels[type]) choices.get("type").set(type, typeName(type));
     }

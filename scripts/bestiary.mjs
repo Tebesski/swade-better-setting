@@ -1,6 +1,7 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {inWoundRange, npcNameSearch} from "./bestiary-data.mjs";
 import {BestiaryCatalog, ROW_FIELDS, bestiarySources, catalogRow, importBestiaryNPC} from "./bestiary-catalog.mjs";
+import {sourceFilterNames} from "./compendium-sources.mjs";
 import {wrapMethod} from "./integrations.mjs";
 import {ChoicePicker} from "./picker.mjs";
 import {MODULE_ID, normalizeName} from "./skills.mjs";
@@ -12,7 +13,8 @@ const PAGE_SIZE = 50;
 const GROUPS = [
   ["flag", sbsI18n("swade-better-setting.UI.BetterEffectsflags_3bb5f82be2"), "fa-tags"], ["skill", sbsI18n("swade-better-setting.UI.Skills_66d0f523a3"), "fa-list"],
   ["edge", sbsI18n("swade-better-setting.UI.Edges_658b158af9"), "fa-bolt"], ["hindrance", sbsI18n("swade-better-setting.UI.Hindrances_6276d146ad"), "fa-link"],
-  ["ability", sbsI18n("swade-better-setting.UI.Specialabilities_75ba244384"), "fa-star"], ["action", sbsI18n("swade-better-setting.UI.Actions_ff8059dc67"), "fa-hand-fist"],
+  ["ability", sbsI18n("swade-better-setting.UI.Specialabilities_75ba244384"), "fa-star"], ["power", sbsI18n("swade-better-setting.PowerLibrary.Title"), "fa-wand-sparkles"],
+  ["action", sbsI18n("swade-better-setting.UI.Actions_ff8059dc67"), "fa-hand-fist"],
   ["stat", sbsI18n("swade-better-setting.UI.Additionalstats_7bf73c74b0"), "fa-chart-simple"], ["effect", sbsI18n("swade-better-setting.UI.Effects_358511c8c0"), "fa-wand-sparkles"]
 ];
 const SUGGEST = new Set(["skill", "edge", "hindrance"]);
@@ -153,6 +155,9 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
         }));
       }
       this.sources = packs.filter(source => source.rows?.length || this.failed.has(source.name));
+      const names = sourceFilterNames(this.sources.map(({key, pack}) => [key, pack.title, pack]), game);
+      for (const source of this.sources) source.name = names.get(source.key);
+      this.sources.sort(byName);
       for (const key of this.filters.get("source")?.keys() ?? []) {
         if (!this.sources.some(source => source.key === key)) this.filters.get("source").delete(key);
       }

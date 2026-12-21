@@ -5,6 +5,7 @@ import {hasWoundAdjustment, inWoundRange} from "../scripts/bestiary-data.mjs";
 import {invalidateItemCatalogPack, loadItemCatalog} from "../scripts/item-browser-catalog.mjs";
 import {browserIndexFields, itemFacets, matchesItemFacet, parseBulkBound} from "../scripts/item-browser-data.mjs";
 import {itemChoices} from "../scripts/npc-catalog.mjs";
+import {sourceFilterNames} from "../scripts/compendium-sources.mjs";
 
 test("authored Bestiary filters use index projections, including item effects and additional stats", async () => {
   const tagged = tag => ({"swade-better-effects": {tags: [tag]}});
@@ -13,7 +14,7 @@ test("authored Bestiary filters use index projections, including item effects an
     system: {additionalStats: {luck: {label: "Moonluck"}}},
     items: [{type: "weapon", name: "Spear", flags: tagged("Item Tag"),
       effects: [{name: "Nested ward", disabled: true, flags: tagged("Nested Tag")}],
-      system: {actions: {additional: {strike: {name: "Heavy strike"}}}}}],
+      system: {actions: {additional: {strike: {name: "Heavy strike"}}}}}, {type: "power", name: "Bolt"}],
     effects: [{name: "Native ward", flags: tagged("Effect Tag"), system: {changes: [
       {key: "sbe.modifyFlag", type: "add", value: "Applied Tag"}
     ]}}]};
@@ -30,13 +31,25 @@ test("authored Bestiary filters use index projections, including item effects an
   const catalog = new BestiaryCatalog(assert.fail);
   const row = catalogRow(record, source);
   await catalog.loadFacets([row], ["effect"], () => true);
-  await catalog.loadFacets([row], ["stat", "action", "flag"], () => true);
+  await catalog.loadFacets([row], ["stat", "action", "flag", "power"], () => true);
   const facets = catalog.facets(row);
   assert.deepEqual([...facets.get("effect").keys()].sort(), ["native ward", "nested ward"]);
   assert.ok(facets.get("stat").has("moonluck"));
   assert.ok(facets.get("action").has("heavy strike"));
+  assert.ok(facets.get("power").has("bolt"));
   assert.deepEqual([...facets.get("flag").keys()].sort(), ["actor tag", "applied tag", "effect tag", "item tag", "nested tag", "token tag"]);
   assert.equal(reads, 1);
+});
+
+test("source filters only qualify package names when multiple packs share them", () => {
+  const packs = new Map(["module.edge", "module.gear", "other.npcs"].map(key => [key, {
+    metadata: {packageType: "module", packageName: key.split(".")[0]}
+  }]));
+  const modules = new Map([["module", {title: "Example Setting"}], ["other", {title: "Other Setting"}]]);
+  const names = sourceFilterNames([["module.edge", "Edges"], ["module.gear", "Gear"],
+    ["other.npcs", "NPCs"], ["conditions", "Conditions"], ["missing", "Loose Items"]], {packs, modules});
+  assert.deepEqual([...names.values()], ["Example Setting · Edges", "Example Setting · Gear",
+    "Other Setting", "Conditions", "Loose Items"]);
 });
 
 test("a stalled compendium read keeps cached choices and lets other sources finish", async () => {
@@ -131,7 +144,7 @@ test("Bestiary sources list visible actor compendiums with package names", () =>
   const sources = bestiarySources({packs: [pack("a"), pack("b"), pack("hidden", false), pack("items", true, "Item"), pack("world", true, "Actor", "world")],
     modules: new Map([["a", {title: "Fantasy Companion"}], ["b", {title: "Core Rules"}]]), system: {title: "SWADE"},
     world: {title: "Homebrew"}, user: {}});
-  assert.deepEqual(sources.map(source => source.name), ["Bestiary · Fantasy Companion", "Bestiary · Core Rules", "Bestiary · Homebrew"]);
+  assert.deepEqual(sources.map(source => source.name), ["Fantasy Companion", "Core Rules", "Homebrew"]);
 });
 
 test("every Bestiary drop creates a fresh copy, including concurrent drops from the same source", async t => {
@@ -171,10 +184,13 @@ test("NPC Builder caps concurrent pack reads and skips visibly irrelevant item p
   }));
   packs.push({visible: true, documentName: "Item", collection: "test.other", indexed: true,
     index: [{type: "gear"}], getIndex: () => assert.fail("Irrelevant pack was read")});
-  globalThis.game = {packs, items: []};
+  globalThis.game = {packs, items: [], user: {isGM: true}, settings: {get: () => [packs[0].getUuid("item")]}};
   const choices = await itemChoices("hindrance");
   assert.equal(choices.length, 9);
   assert.equal(peak, 4);
+  assert.equal((await itemChoices("hindrance", {generate: true})).length, 8);
+  game.user.isGM = false;
+  assert.equal((await itemChoices("hindrance")).length, 8);
 });
 
 test("item browser preserves cached sources and projects live effect statuses", async t => {

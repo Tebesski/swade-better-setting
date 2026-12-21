@@ -10,10 +10,10 @@ import {isAdvancementDraftUpdate} from "./advancement-rules.mjs";
 
 function encounterSnapshot(actor, rating) {
   const {profile} = rating.profile ? rating : actorCombatProfile(actor);
-  if (!profile.attacks.length) return null;
+  if (!profile.attacks.length && !profile.tactics?.length) return null;
   const system = actor.system;
   const pools = {};
-  for (const {resource} of profile.attacks) {
+  for (const {resource} of [...profile.attacks, ...profile.tactics ?? []]) {
     if (resource) pools[resource.key] = system.powerPoints?.[resource.key.slice(3)]?.value ?? resource.capacity;
   }
   const {hasLevelHeaded, hasImpLevelHeaded, hasQuick, hasHesitant} = system.initiative ?? {};
@@ -320,7 +320,10 @@ export function installNPCTools() {
     if (!isAdvancementDraftUpdate(changes)) actorChanged(actor);
   });
   for (const hook of ["createItem", "updateItem", "deleteItem", "createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
-    Hooks.on(hook, document => actorChanged(document.actor));
+    Hooks.on(hook, document => {
+      const parent = document.parent;
+      actorChanged(document.actor ?? (parent?.documentName === "Actor" ? parent : parent?.actor));
+    });
   }
   Hooks.on("updateToken", (token, changes) => {
     // Moving a token does not change the forecast's reachable-target model.
@@ -333,7 +336,7 @@ export function installNPCTools() {
     if (isTracked(entry => entry === combatant)) refresh();
   });
   Hooks.on("updateSetting", setting => {
-    if (!["swade", MODULE_ID, "swade-better-combat", "swade-better-effects", "swade-better-powers"].includes(setting.key?.split(".")[0])) return;
+    if (!["swade", MODULE_ID, "swade-better-combat", "swade-better-effects", "swade-better-powers", "swade-better-templates"].includes(setting.key?.split(".")[0])) return;
     ratings = new WeakMap();
     if (game.user.isGM) refresh();
   });

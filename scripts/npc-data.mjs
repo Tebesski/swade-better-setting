@@ -4,6 +4,8 @@ import {MODULE_ID, normalizeName, slug} from "./skills.mjs";
 import {BETTER_POWERS, compileCasting} from "./npc-casting.mjs";
 import {tokenFootprint} from "./npc-size.mjs";
 import {strengthShortfall} from "./minimum-strength.mjs";
+import {POWER_RULES, powerVariants} from "./npc-power-rules.mjs";
+import {rankRequirement} from "./advancement-rules.mjs";
 
 export const EFFECTS = "swade-better-effects";
 export const NPC_FLAG = `flags.${MODULE_ID}.npc`;
@@ -25,7 +27,7 @@ const increment = (step, ceiling = 6) => {
   return {sides: Math.min(12, 4 + tier * 2), modifier: Math.max(0, tier - 4)};
 };
 
-export function rankIndex(value) { return RANKS.findIndex(rank => normalizeName(rank) === normalizeName(value)); }
+export function rankIndex(value) { return rankRequirement(value, RANKS); }
 
 const MELEE_DAMAGE = ["1d4", "1d6", "1d8", "1d8+1", "1d10+1", "1d12+1", "1d12+2"];
 const OTHER_DAMAGE = ["1d4+1d6", "2d6", "1d6+1d8", "2d8", "1d8+1d10", "2d10", "1d10+1d12"];
@@ -172,7 +174,7 @@ export function actorCombatProfile(actor) {
   const global = sys.stats.globalMods ?? {};
   const warnings = [];
   if (actor.hasHeavyArmor) warnings.push(sbsI18n("swade-better-setting.CR.HeavyArmor"));
-  const attacks = [];
+  const attacks = [], tactics = [], powerNotes = [];
   const traits = new Map();
   let baseRollData, modifiedRollData;
   const damageFor = (text, includeModifiers) => {
@@ -198,7 +200,7 @@ export function actorCombatProfile(actor) {
     return result;
   };
   const edges = actor.itemTypes.edge ?? [];
-  const edgeIds = new Set(edges.map(edge => edge.system.swid));
+  const edgeIds = new Set(edges.map(edge => edge.system.swid || slug(edge.name ?? "")));
   const shieldCover = Math.max(0, ...(actor.itemTypes.shield ?? []).filter(item => item.isReadied).map(item => Math.abs(item.system.cover ?? 0)));
   const rangedCover = Math.max(shieldCover, edgeIds.has("dodge") ? 2 : 0);
   const commonDefense = sumFlat(activeValues(global.targetAttack)) - Number(edgeIds.has("combat-acrobat") && !sys.encumbered);
@@ -231,53 +233,86 @@ export function actorCombatProfile(actor) {
   if (special.length) warnings.push(`Review special abilities and actions for effects outside the benchmark (${special.map(item => item.name).join(", ")}).`);
   for (const item of items) {
     const system = item.system;
-    if (!system.damage) {
-      if (item.type === "power") warnings.push(`${item.name} has no modeled damage. Its other effects may affect the fight.`);
+    const trait = system.actions?.trait ?? "";
+    if (item.type === "power") {
+      const modifiers = powersAPI?.getModifiers?.(item);
+      const {plans, id, book, method, review, limited} = powerVariants(item, {modifiers, edges: edgeIds});
+      const noPP = powersAPI?.usesNoPowerPoints?.(item) ?? game.settings.get("swade", "noPowerPoints");
+      // Destroy Undead is marked innate in the FC pack, but explicitly spends PP.
+      const usesPool = !noPP && (!system.innate || method === "undead");
+      if (Object.hasOwn(POWER_RULES, id)) powerNotes.push({name: item.name, text: sbsI18n("swade-better-setting.PowerBalance." + id)});
+      const key = system.arcane || "general";
+      const capacity = Math.max(0, Number(sys.powerPoints?.[key]?.max) || 0);
+      const source = resolveTrait(trait);
+      const skill = actorTrait(actor, source);
+      skill.modifier += sumFlat(activeValues(item.traitModifiers));
+      const before = attacks.length + tactics.length;
+      const notes = new Set(review);
+      if (limited) notes.add(sbsI18n("swade-better-setting.CR.PowerLimit"));
+      if (Object.keys(system.actions?.additional ?? {}).length) notes.add(sbsI18n("swade-better-setting.CR.OtherActions"));
+      if (effectsAPI?.collectRules?.(actor, item)?.length > actorRules) notes.add("Better Effects");
+      const damageMods = [system.actions?.dmgMod, ...activeValues(global.damage)];
+      const ap = sumFlat(activeValues(global.ap));
+      const seen = new Set();
+      for (const plan of plans) {
+        const {cost, labels, duration, strong, greater, area, shots, heavyWeapon} = plan;
+        const paid = usesPool && cost > 0;
+        if (paid && capacity < cost) continue;
+        const resource = paid ? {key: "pp:" + key, capacity, cost} : undefined;
+        const cast = {...skill, modifier: skill.modifier - (noPP ? Math.ceil(cost / 2) : 0)};
+        const name = [item.name, ...labels].join(" · ");
+        const base = {name, powerName: item.name, trait: cast, resource, cost, noPP: !!noPP};
+        const signature = JSON.stringify({...plan, labels: undefined});
+        if (seen.has(signature)) continue;
+        seen.add(signature);
+        if (plan.damage) {
+          const parsed = damageFor(plan.damage, true);
+          if (!parsed || !parsed.dice.length && !parsed.flat) { notes.add(plan.damage); continue; }
+          const extra = plan.raise != null ? parseDamage(plan.raise) : null;
+          const raiseDice = extra?.dice ?? Array.from({length: bounded(system.bonusDamageDice ?? 1, 0, 12)}, () => bounded(system.bonusDamageDie || 6, 2, 100));
+          const attack = {...base, mode: "power", damage: addDamageMods(parsed, damageMods, name), ap: plan.ap + ap,
+            scale, shots, area, raiseDice, rangedPower: id === "bolt", heavyWeapon, undeadOnly: method === "undead"};
+          if (plan.raisedFormula) {
+            const raised = damageFor(plan.raisedFormula, true);
+            if (raised) attack.raisedDamage = addDamageMods(raised, damageMods, name);
+            else notes.add(plan.raisedFormula);
+          }
+          if (method === "field") tactics.push({...base, kind: "field", duration, attack});
+          else attacks.push(attack);
+        } else if (!["direct", "review", "field", "undead"].includes(method)) {
+          tactics.push({...base, kind: method, duration, strong, greater, heavyOnRaise: book === "pathfinder" && method === "smite"});
+        }
+      }
+      if (before === attacks.length + tactics.length) {
+        const tooDear = usesPool && plans.every(p => p.cost > capacity);
+        warnings.push(sbsI18n(tooDear ? "swade-better-setting.CR.PowerPool" : "swade-better-setting.CR.PowerReview", {name: item.name}));
+      } else {
+        if (!source && method !== "undead") warnings.push(sbsI18n("swade-better-setting.CR.PowerTrait", {name: item.name}));
+        if (plans[0].area || Object.values(system.templates ?? {}).includes(true)) warnings.push(sbsI18n("swade-better-setting.CR.OneTarget", {name: item.name}));
+        if (notes.size) warnings.push(sbsI18n("swade-better-setting.CR.ModifierReview", {name: item.name, list: [...notes].join(", ")}));
+      }
       continue;
     }
-    const trait = system.actions?.trait ?? "";
-    const melee = item.type === "weapon" && (system.rangeType === 0 || (system.rangeType === 2 && resolveTrait(trait)?.swid === "fighting"));
-    const mode = item.type === "power" ? "power" : melee ? "melee" : "ranged";
+    if (!system.damage) continue;
+    const melee = (system.rangeType === 0 || (system.rangeType === 2 && resolveTrait(trait)?.swid === "fighting"));
+    const mode = melee ? "melee" : "ranged";
     const rangedShots = mode === "ranged" ? bounded(Math.trunc(Number(system.rof)) || 1, 1, 6) : 1;
     const fightingPool = frenzy && melee && resolveTrait(trait)?.swid === "fighting";
-    if (Object.values(system.templates ?? {}).includes(true)) warnings.push(`${item.name} is rated against one target.`);
-    const modifiers = item.type === "power" ? powersAPI?.getModifiers?.(item) ?? item.flags?.[BETTER_POWERS]?.powerModifiers : [];
-    if (modifiers?.length || item.flags?.[BETTER_POWERS]?.powerRaises?.length || item.flags?.["swade-better-templates"]?.automation?.enabled) {
-      warnings.push(`${item.name} has power or template automation outside the benchmark.`);
-    }
     if (Object.keys(system.actions?.additional ?? {}).length) warnings.push(`${item.name} has additional actions outside the benchmark.`);
     if (effectsAPI?.collectRules?.(actor, item)?.length > actorRules) warnings.push(`${item.name} has Better Effects roll rules outside the benchmark.`);
-    const mods = activeValues(item.traitModifiers);
-    let resource;
-    if (mode === "power") {
-      const cost = Math.max(0, Number(system.ppModifiers?.cost ?? system.pp) || 0);
-      const noPP = powersAPI?.usesNoPowerPoints?.(item) ?? game.settings.get("swade", "noPowerPoints");
-      if (noPP) mods.push(-Math.ceil(cost / 2));
-      else if (cost && !system.innate) {
-        const key = system.arcane || "general";
-        const capacity = Number(sys.powerPoints[key]?.max) || 0;
-        if (capacity < cost) {
-          warnings.push(`${item.name} costs more Power Points than its pool can hold.`);
-          continue;
-        }
-        resource = {key: `pp:${key}`, capacity, cost};
-      }
-    } else mods.push(...activeValues(melee ? global.attackMelee : global.attackRanged));
+    const mods = [...activeValues(item.traitModifiers), ...activeValues(melee ? global.attackMelee : global.attackRanged)];
     let damage = system.damage;
     const shortfall = item.type === "weapon" && strengthShortfall(sys.attributes.strength, system.minStr);
-    if (shortfall) {
-      const thrown = mode === "ranged" && resolveTrait(trait)?.swid === "athletics";
-      if (!melee && !thrown) mods.push(-shortfall);
-      else {
-        // Cap the weapon die in an ordinary Str + weapon die formula. Keep the
-        // actual Strength term, flat modifiers and any separate damage riders.
-        const weaponDie = /^(@(?:str|attribute\.strength)\s*\+\s*1?d)(\d+)(x?(?:\s*[+-]\s*\d+)?\s*)$/i;
-        const strength = sys.attributes.strength;
-        const limit = Math.min(12, strength.die.sides + 2 * Math.max(0, strength.encumbranceSteps ?? 0));
-        if (weaponDie.test(damage.trim())) damage = damage.trim().replace(weaponDie,
-          (_, prefix, sides, suffix) => prefix + Math.min(Number(sides), limit) + (limit === 1 ? suffix.replace(/^x/i, "") : suffix));
-        else warnings.push(sbsI18n("swade-better-setting.CR.MinimumStrengthReview", {name: item.name}));
-      }
+    const thrown = mode === "ranged" && resolveTrait(trait)?.swid === "athletics";
+    if (shortfall && !melee && !thrown) mods.push(-shortfall);
+    if ((melee || thrown) && !item.flags?.["swade-grid-inventory"]?.naturalWeapon) {
+      // SWADE p. 66. Minimum Strength benefits affect handling, while the
+      // actual Strength die limits the weapon die in Str + weapon damage.
+      const weaponDie = /^(@(?:str|attribute\.strength)\s*\+\s*1?d)(\d+)(x?)(?=\s*(?:[+\[-]|$))/i;
+      const limit = Math.min(12, sys.attributes.strength?.die?.sides ?? 0);
+      if (limit > 0 && weaponDie.test(damage.trim())) damage = damage.trim().replace(weaponDie,
+        (_, prefix, sides, ace) => prefix + Math.min(Number(sides), limit) + (limit === 1 ? "" : ace));
+      else if (shortfall) warnings.push(sbsI18n("swade-better-setting.CR.MinimumStrengthReview", {name: item.name}));
     }
     if (mode === "ranged" && (system.shots > 0 || system.reloadType && system.reloadType !== "none")) {
       warnings.push(sbsI18n("swade-better-setting.CR.AmmunitionReview", {name: item.name}));
@@ -287,12 +322,15 @@ export function actorCombatProfile(actor) {
     addAttack({name: item.name, mode, traitName: trait, damage, ap, traitMods: mods,
       damageMods: [system.actions?.dmgMod, ...activeValues(global.damage)], raiseDice,
       options: {shots: fightingPool ? 2 : rangedShots, recoil: rangedShots > 1 && !edgeIds.has("rock-and-roll"),
-        rangedPower: mode === "power" && system.swid === "bolt", heavyWeapon: !!system.isHeavyWeapon}, resource});
+        heavyWeapon: !!system.isHeavyWeapon}});
   }
-  if (!attacks.some(attack => !attack.resource) && (actor.type === "character" || actor.itemTypes.skill.some(item => item.system.swid === "fighting"))) {
-    addAttack({name: sbsI18n("swade-better-setting.UI.Unarmed_de8d2be353"), mode: "melee", traitName: sbsI18n("swade-better-setting.UI.Fighting_21e2e5c54b"), damage: "@str", ap: sumFlat(activeValues(global.ap)),
+  // Readying a ranged weapon must not take away a trained fighter's
+  // melee option. An untrained PC still has a fallback if out of PP.
+  const fighting = actor.itemTypes.skill.find(item => item.system.swid === "fighting");
+  if (fighting ? !attacks.some(attack => attack.mode === "melee") : actor.type === "character" && !attacks.some(attack => !attack.resource)) {
+    addAttack({name: sbsI18n("swade-better-setting.UI.Unarmed_de8d2be353"), mode: "melee", traitName: fighting?.name ?? sbsI18n("swade-better-setting.UI.Fighting_21e2e5c54b"), damage: "@str", ap: sumFlat(activeValues(global.ap)),
       traitMods: [...activeValues(global.attack), ...activeValues(global.attackMelee)], damageMods: activeValues(global.damage),
-      options: {shots: frenzy ? 2 : 1}});
+      options: {shots: frenzy ? 2 : 1, unarmed: true}});
   }
   const profile = {
     parry: sys.stats.parry.value, toughness: sys.stats.toughness.value,
@@ -301,23 +339,42 @@ export function actorCombatProfile(actor) {
     woundsOrFatigueIgnored: sys.woundsOrFatigue?.ignored ?? 0, attackModifiers, damageModifier,
     spirit: actorTrait(actor, sys.attributes.spirit), vigor: actorTrait(actor, sys.attributes.vigor), attacks
   };
+  if (tactics.length) profile.tactics = tactics;
+  const undeadTag = doc => String(doc.flags?.[EFFECTS]?.tags ?? "").split(",").some(tag => tag.trim().toLowerCase() === "undead");
+  if (undeadTag(actor) || actor.itemTypes.ability?.some(item => item.system?.swid === "undead" || undeadTag(item))) profile.undead = true;
+  profile.resistVigor = {...profile.vigor};
   profile.spirit.modifier += sys.attributes.spirit.unShakeBonus ?? 0;
   profile.vigor.modifier += sys.attributes.vigor.soakBonus ?? 0;
   if (wildcard && game.settings.get("swade", "unarmoredHero") && actor.isUnarmored) profile.vigor.modifier += 2;
-  const coverage = !attacks.length ? sbsI18n("swade-better-setting.UI.Unrated_c29bb93b18") : warnings.length ? sbsI18n("swade-better-setting.UI.Partial_a4d50fb854") : sbsI18n("swade-better-setting.UI.Modeled_3d9aa9f480");
-  return {profile, warnings, coverage, rated: attacks.length > 0};
+  const rated = attacks.length > 0 || tactics.some(t => t.kind === "field");
+  const coverage = !rated ? sbsI18n("swade-better-setting.UI.Unrated_c29bb93b18") : warnings.length ? sbsI18n("swade-better-setting.UI.Partial_a4d50fb854") : sbsI18n("swade-better-setting.UI.Modeled_3d9aa9f480");
+  return {profile, warnings, coverage, rated, powerNotes};
 }
 
-const cache = new WeakMap();
+// Builder previews are fresh Actor instances. Share only numeric results for
+// identical profiles, never actor documents, warnings or live resource state.
+const ratings = new Map();
+let ratingCharacters = 0;
 export function estimateActor(actor) {
   const data = actorCombatProfile(actor);
   const woundCap = game.settings.get("swade", "woundCap") ? 4 : 0;
   const key = JSON.stringify([data.profile, woundCap]);
-  const last = cache.get(actor);
-  if (last?.key === key) return {...last, ...data};
-  const result = {...data, ...creatureRating(data.profile, woundCap), woundCap, key};
-  cache.set(actor, result);
-  return result;
+  let rating = ratings.get(key);
+  if (!rating) {
+    rating = creatureRating(data.profile, woundCap);
+    if (key.length <= 131072) {
+      // Several dozen spell variants can exceed the old 16 KiB per-key cap.
+      // Keep the total key budget bounded even for large casters.
+      while (ratings.size >= 128 || ratingCharacters + key.length > 2 * 1024 * 1024) {
+        const oldest = ratings.keys().next().value;
+        ratingCharacters -= oldest.length;
+        ratings.delete(oldest);
+      }
+      ratingCharacters += key.length;
+      ratings.set(key, rating);
+    }
+  }
+  return {...data, ...rating, woundCap, key};
 }
 
 export function withCombatContribution(estimate, value) {

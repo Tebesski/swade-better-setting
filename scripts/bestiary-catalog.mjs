@@ -3,6 +3,7 @@ import {hasWoundAdjustment, npcFacets} from "./bestiary-data.mjs";
 import {actorRating, EFFECTS, npcRank} from "./npc-data.mjs";
 import {MIN_CR, roundCR} from "./npc-math.mjs";
 import {MODULE_ID} from "./skills.mjs";
+import {sourceFilterNames} from "./compendium-sources.mjs";
 
 export const ROW_FIELDS = ["system.wildcard", "system.advances.rank", "system.advances.value",
   `flags.${MODULE_ID}.npc.rank`, `flags.${MODULE_ID}.npc.cr`];
@@ -15,17 +16,12 @@ const empty = new Map();
 const noRating = {cr: null, get coverage() { return sbsI18n("swade-better-setting.UI.Unrated_c29bb93b18"); }};
 const yieldToUI = () => new Promise(resolve => setTimeout(resolve, 0));
 
-export function bestiarySources({packs, modules, system, world, user}) {
-  const sources = packs.filter(pack => pack.visible && pack.documentName === "Actor").map(pack => {
-    const {packageType, packageName} = pack.metadata;
-    const origin = packageType === "world" ? world.title : packageType === "system" ? system.title : modules.get(packageName)?.title;
-    return {key: pack.collection, name: `${pack.title} · ${origin || packageName || pack.collection}`, pack,
-      inspectable: pack.testUserPermission(user, "OBSERVER")};
-  });
-  const counts = new Map();
-  for (const {name} of sources) counts.set(name, (counts.get(name) ?? 0) + 1);
-  for (const source of sources) if (counts.get(source.name) > 1) source.name += ` (${source.key})`;
-  return sources;
+export function bestiarySources(context) {
+  const {packs, user} = context;
+  const visible = packs.filter(pack => pack.visible && pack.documentName === "Actor");
+  const names = sourceFilterNames(visible.map(pack => [pack.collection, pack.title, pack]), context);
+  return visible.map(pack => ({key: pack.collection, name: names.get(pack.collection), pack,
+    inspectable: pack.testUserPermission(user, "OBSERVER")}));
 }
 
 export async function importBestiaryNPC(actor, folder = null) {

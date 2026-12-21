@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {chromium} from "playwright";
+import {isAdvancementDraftUpdate} from "../scripts/advancement-rules.mjs";
 
 const source = await readFile(new URL("../scripts/npc-tools.mjs", import.meta.url), "utf8");
 const browser = await chromium.launch({headless: true, executablePath: process.env.LOCALAPPDATA
   + "/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-win64/chrome-headless-shell.exe"});
 try {
   const page = await browser.newPage();
-  const result = await page.evaluate(async source => {
+  const result = await page.evaluate(async ({source, draftCheck}) => {
     globalThis.game = {user: {isGM: true}, i18n: {lang: "en"}, settings: {get: () => false}};
     globalThis.CONST = {TOKEN_DISPOSITIONS: {FRIENDLY: 1, HOSTILE: -1, SECRET: -2}};
     let calculations = 0;
@@ -79,15 +80,18 @@ try {
     globalThis.CONFIG = {Actor: {documentClass: class {}}};
     document.body.append(...roots);
     globalThis.ui = {combat: {viewed: app.viewed, element: roots[0], popout: {viewed: app.viewed, element: roots[1]}}};
-    new Function("wrapMethod", "actorCRControl", "refreshThreat", "cancelEncounterForecast",
+    const draftUpdate = new Function("MODULE_ID", "advancementFlag", "advancementPath", "return " + draftCheck)(
+      "swade-better-setting", "characterAdvancement", "flags.swade-better-setting.characterAdvancement");
+    new Function("wrapMethod", "actorCRControl", "refreshThreat", "cancelEncounterForecast", "isAdvancementDraftUpdate",
       source.slice(source.indexOf("export function installNPCTools")).replace("export ", "") + ";installNPCTools();"
-    )(() => {}, () => {}, refresh, () => {});
+    )(() => {}, () => {}, refresh, () => {}, draftUpdate);
     const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     ally.id = "base";
     const trackedToken = Object.assign(combatants[0].token, {actorId: ally.id});
     const calls = totals.length;
     for (let i = 0; i < 100; i++) {
-      hooks.get("updateActor")({id: "unrelated"});
+      hooks.get("updateActor")({id: "unrelated"}, {name: "Other"});
+      hooks.get("updateActor")(ally, {"flags.swade-better-setting.characterAdvancement.draft": {}});
       hooks.get("updateToken")(trackedToken, {_id: "token", x: i});
       hooks.get("updateCombatant")(combatants[0], {initiative: i, system: {cardValue: i, hasJoker: false}});
     }
@@ -96,6 +100,9 @@ try {
     for (let i = 0; i < 100; i++) hooks.get("updateItem")({actor: ally});
     await frames();
     if (totals.length !== calls + 2) throw Error("Tracked changes did not batch into one refresh per view");
+    hooks.get("updateActiveEffect")({parent: {documentName: "Item", actor: ally}});
+    await frames();
+    if (totals.length !== calls + 4) throw Error("An effect on an owned item did not refresh both views");
     const jobCount = jobs.length;
     const before = calculations;
     game.user.isGM = false;
@@ -113,7 +120,7 @@ try {
     if (visibility.dataset.tooltip !== "COMBATANT.Show" || visibility.getAttribute("aria-label") !== "Show"
       || defeat.dataset.tooltip !== "COMBATANT.ToggleDead") throw Error("Combatant translation compatibility failed");
     return true;
-  }, source);
+  }, {source, draftCheck: isAdvancementDraftUpdate.toString()});
   assert.equal(result, true);
   console.log("PASS encounter refresh: linked actors, update filtering and batching, win chance fallback, manual inputs, and GM-only visibility");
 } finally { await browser.close(); }

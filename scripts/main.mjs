@@ -15,6 +15,7 @@ import {installPartySheet, registerPartyShortcut} from "./party-sheet.mjs";
 import {registerPartyVaults} from "./party-vaults.mjs";
 import {installRollLayout} from "./roll-layout.mjs";
 import {installImprovisedWeapons, openInventoryItemBuilder} from "./improvised-weapons.mjs";
+import {installFormulaPaths, registerPathsCompendium} from "./paths-compendium.mjs";
 import {openItemBrowser} from "./item-browser.mjs";
 import {invalidateItemCatalogPack} from "./item-browser-catalog.mjs";
 import {installActorItemBrowsers} from "./actor-item-browsers.mjs";
@@ -63,6 +64,7 @@ Hooks.once("init", () => {
     registerPartyShortcut();
     registerFantasyCompanion();
     registerPowerLibraries();
+    registerPathsCompendium();
   }
   registerThemes();
   registerAdvancementSettings();
@@ -109,6 +111,7 @@ Hooks.once("setup", () => {
   installSheetHooks(openCompendium);
   installActorItemBrowsers();
   if (game.system.id === "swade") {
+    installFormulaPaths();
     installActorTokenDrops();
     installCharacterAdvancement();
     installArcaneBackgroundFields();

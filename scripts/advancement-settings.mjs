@@ -5,6 +5,7 @@ import {availabilityKey, excludedSettingItems} from "./setting-availability.mjs"
 import {creationDefaults} from "./advancement-rules.mjs";
 import {initializeLibrary} from "./library.mjs";
 import {ChoicePicker} from "./picker.mjs";
+import {sourceFilterNames} from "./compendium-sources.mjs";
 
 export const advancementLabel = (key, data) => t(`${MODULE_ID}.Advancement.${key}`, data);
 const l = advancementLabel;
@@ -88,7 +89,8 @@ async function openAvailability() {
         failed = partial;
         if (!failed) cache.set(next, {rows, failed});
       }
-      for (const [key, name] of new Map(rows.map(row => [row.source, row.sourceName]))) source.append(option(key, name));
+      const names = sourceFilterNames(new Map(rows.map(row => [row.source, row.sourceName])), game);
+      for (const [key, name] of names) source.append(option(key, name));
     } catch (error) { if (job === request) { failed = true; console.warn(MODULE_ID, error); } }
     finally { if (job === request) { loading = false; refresh(); } }
   };

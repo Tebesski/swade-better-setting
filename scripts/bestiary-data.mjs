@@ -66,7 +66,7 @@ export function npcFacets(actor, effectsAPI) {
   if (actor.prototypeToken) addFlags(actor.prototypeToken, "Token");
   for (const item of actor.items ?? []) {
     if (item.type === `${EFFECTS_ID}.effect` && !visibleBrowserEffect(item)) continue;
-    if (["skill", "edge", "hindrance", "ability", "action"].includes(item.type)) add(item.type, item.name, item.img);
+    if (["skill", "edge", "hindrance", "ability", "action", "power"].includes(item.type)) add(item.type, item.name, item.img);
     if (item.type === `${EFFECTS_ID}.effect`) add("effect", item.name, item.img);
     for (const action of Object.values(item._source?.system?.actions?.additional ?? item.system?.actions?.additional ?? {})) {
       add("action", action.name, item.img);

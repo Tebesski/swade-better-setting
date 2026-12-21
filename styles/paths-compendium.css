@@ -1,0 +1,35 @@
+.sbs-paths-compendium .sbs-paths {
+  display: grid;
+  gap: 6px;
+}
+
+.sbs-paths-compendium .sbs-path-results {
+  max-height: min(390px, 56dvh);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+
+.sbs-paths-compendium .sbs-row :is(button, a) {
+  transition: none;
+}
+
+.sbs-paths-compendium .sbs-choice {
+  height: auto;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.sbs-paths-compendium .sbs-choice span {
+  min-width: 0;
+}
+
+.sbs-paths-compendium .sbs-choice code {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  font-size: 0.85em;
+  text-align: end;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
