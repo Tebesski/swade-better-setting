@@ -3,19 +3,28 @@ import {readFile} from "node:fs/promises";
 import {chromium} from "playwright";
 
 const source = await readFile(new URL("../scripts/roll-layout.mjs", import.meta.url), "utf8");
+const css = await readFile(new URL("../styles/better-setting.css", import.meta.url), "utf8");
 const browser = await chromium.launch({headless: true, executablePath: process.env.LOCALAPPDATA
   + "/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-win64/chrome-headless-shell.exe"});
 try {
   const page = await browser.newPage();
   await page.setContent('<form class="application swade roll-dialog" style="width:480px"><div class="window-content"><ul class="modifiers" style="margin:0;padding:0">'
     + Array.from({length: 6}, (_, i) => `<li class="modifier-entry" style="height:${i < 4 ? 20 : 50}px">Modifier ${i}</li>`).join("")
-    + '</ul><footer class="form-footer"><button type="submit">Roll</button></footer></div></form>');
+    + '</ul><fieldset class="formula"><legend>Formula</legend><textarea readonly>1d6</textarea></fieldset>'
+    + '<footer class="form-footer"><button type="submit">Roll</button></footer></div></form>'
+    + '<form id="settings-config"><div class="form-group"><input type="checkbox" name="swade-better-setting.hideRollFormula"></div>'
+    + '<div class="form-group" id="only-players"><input type="checkbox" name="swade-better-setting.hideRollFormulaOnlyPlayers" checked></div></form>');
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.evaluate(async source => {
     const hooks = new Map();
     globalThis.Hooks = {on: (name, fn) => hooks.set(name, fn)};
-    globalThis.game = {user: {targets: new Set(), isGM: true}};
+    const settings = new Map();
+    const values = new Map();
+    globalThis.game = {user: {targets: new Set(), isGM: true}, settings: {
+      register: (_module, key, config) => settings.set(key, config),
+      get: (_module, key) => values.get(key) ?? settings.get(key).default
+    }};
     globalThis.canvas = {ready: true, tokens: {controlled: []}};
     const observations = new Set();
     const NativeResizeObserver = globalThis.ResizeObserver;
@@ -25,7 +34,8 @@ try {
       disconnect() { observations.clear(); super.disconnect(); }
     };
     const instrumented = source.replace("function rollTargets(root) {", "function rollTargets(root) { globalThis.targetBuilds = (globalThis.targetBuilds ?? 0) + 1;");
-    new Function("sbsI18n", instrumented.replace(/^import .*;\r?\n/gm, "").replaceAll("export ", "") + ";installRollLayout();")(key => key);
+    new Function("MODULE_ID", instrumented.replace(/^import .*;\r?\n/gm, "").replaceAll("export ", "")
+      + ";registerRollLayoutSettings();installRollLayout();")("swade-better-setting");
     const root = document.querySelector("form"), app = {rendered: true, element: root, setPosition: () => {}};
     const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     hooks.get("renderApplicationV2")(app, root);
@@ -72,7 +82,35 @@ try {
     hooks.get("closeApplicationV2")(app);
     await frames();
     if (observations.size || globalThis.targetBuilds !== before + 3) throw Error("Closed dialog retained work or observers");
+
+    // Load production CSS after the existing scroll measurements.
+    const style = document.createElement("style");
+    globalThis.verifyFormula = css => {
+      style.textContent = css.replace(/^@import .*;$/gm, "");
+      document.head.append(style);
+      const visible = selector => Boolean(document.querySelector(selector).getClientRects().length);
+      const set = (key, value) => {
+        values.set(key, value);
+        settings.get(key).onChange();
+      };
+      if (visible("#only-players") || !visible("fieldset.formula")) throw Error("Incorrect default visibility");
+      document.querySelector('[name="swade-better-setting.hideRollFormula"]').checked = true;
+      if (!visible("#only-players")) throw Error("The player-only checkbox did not appear");
+      set("hideRollFormula", true);
+      if (!visible("fieldset.formula")) throw Error("A GM lost their formula with player-only enabled");
+      game.user.isGM = false;
+      settings.get("hideRollFormula").onChange();
+      if (visible("fieldset.formula")) throw Error("A player could still see the formula");
+      root.querySelector("fieldset.formula").insertAdjacentHTML("beforeend", '<div><input name="noAcing" type="checkbox"></div>');
+      if (visible("fieldset.formula textarea") || !visible("[name=noAcing]")) throw Error("Damage options were hidden alongside the formula or exposed it");
+      game.user.isGM = true;
+      set("hideRollFormulaOnlyPlayers", false);
+      if (visible("fieldset.formula textarea")) throw Error("A GM could still see the formula in everyone mode");
+      set("hideRollFormula", false);
+      if (!visible("fieldset.formula textarea")) throw Error("Turning off the setting did not restore the formula");
+    };
   }, source);
+  await page.evaluate(css => globalThis.verifyFormula(css), css);
   assert.deepEqual(errors, []);
-  console.log("PASS roll layout: selection bursts batch once, removed rows unobserved, closed dialogs release work");
+  console.log("PASS roll layout: target batching, observer cleanup, and formula visibility");
 } finally { await browser.close(); }

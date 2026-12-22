@@ -1,3 +1,24 @@
+import {MODULE_ID} from "./skills.mjs";
+
+function refreshFormulaVisibility() {
+  const hide = game.settings.get(MODULE_ID, "hideRollFormula");
+  const onlyPlayers = game.settings.get(MODULE_ID, "hideRollFormulaOnlyPlayers");
+  document.body.classList.toggle("sbs-hide-roll-formula", hide && (!onlyPlayers || !game.user.isGM));
+}
+
+export function registerRollLayoutSettings() {
+  game.settings.register(MODULE_ID, "hideRollFormula", {
+    name: "swade-better-setting.UI.HideRollFormula",
+    scope: "world", config: true, type: Boolean, default: false,
+    onChange: refreshFormulaVisibility
+  });
+  game.settings.register(MODULE_ID, "hideRollFormulaOnlyPlayers", {
+    name: "swade-better-setting.UI.HideRollFormulaOnlyPlayers",
+    scope: "world", config: true, type: Boolean, default: true,
+    onChange: refreshFormulaVisibility
+  });
+}
+
 const bindings = new WeakMap();
 const targetTooltips = new WeakMap();
 const targetSummaries = new WeakMap();
@@ -61,6 +82,7 @@ function rollTargets(root) {
 }
 
 export function installRollLayout() {
+  refreshFormulaVisibility();
   const dialogs = new Set();
   const release = app => {
     const binding = bindings.get(app);

@@ -49,6 +49,24 @@
 .sbs-improvised-builder .sbs-weapon-icon-options button[aria-selected="true"] {
   background: var(--sbs-accent-soft, #47404c);
 }
+#settings-config .form-group:has([name="swade-better-setting.hideRollFormulaOnlyPlayers"]) {
+  padding-inline-start: 1rem;
+}
+#settings-config:not(:has([name="swade-better-setting.hideRollFormula"]:checked))
+  .form-group:has([name="swade-better-setting.hideRollFormulaOnlyPlayers"]) {
+  display: none;
+}
+
+.sbs-hide-roll-formula .swade.roll-dialog fieldset.formula > :is(legend, textarea),
+.sbs-hide-roll-formula .swade.roll-dialog fieldset.formula:not(:has(> :not(legend, textarea))) {
+  display: none;
+}
+/* SWADE places No Acing in the same fieldset on damage rolls. */
+.sbs-hide-roll-formula .swade.roll-dialog fieldset.formula:has(> :not(legend, textarea)) {
+  border: 0;
+  padding: 0;
+}
+
 .application.swade.roll-dialog {
   max-height: calc(100dvh - 16px);
   min-height: 0;

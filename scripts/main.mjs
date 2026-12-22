@@ -13,7 +13,7 @@ import {registerThemes} from "./themes.mjs";
 import {installStatusCompatibility} from "./status-compatibility.mjs";
 import {installPartySheet, registerPartyShortcut} from "./party-sheet.mjs";
 import {registerPartyVaults} from "./party-vaults.mjs";
-import {installRollLayout} from "./roll-layout.mjs";
+import {installRollLayout, registerRollLayoutSettings} from "./roll-layout.mjs";
 import {installImprovisedWeapons, openInventoryItemBuilder} from "./improvised-weapons.mjs";
 import {installFormulaPaths, registerPathsCompendium} from "./paths-compendium.mjs";
 import {openItemBrowser} from "./item-browser.mjs";
@@ -65,6 +65,7 @@ Hooks.once("init", () => {
     registerFantasyCompanion();
     registerPowerLibraries();
     registerPathsCompendium();
+    registerRollLayoutSettings();
   }
   registerThemes();
   registerAdvancementSettings();
@@ -133,7 +134,7 @@ Hooks.once("setup", () => {
 
 Hooks.once("ready", async () => {
   installStatusCompatibility().catch(error => console.error(`${MODULE_ID} | Shaken compatibility`, error));
-  installRollLayout();
+  if (game.system.id === "swade") installRollLayout();
   installImprovisedWeapons();
   installPartySheet();
   initializeActionLibrary().catch(error => {
