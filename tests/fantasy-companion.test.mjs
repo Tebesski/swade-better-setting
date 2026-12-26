@@ -89,8 +89,8 @@ test("official spellcasting pools and per-recipient costs use the installed Comp
     assert.deepEqual(modifiers("fly").map(group => group.options[0].cost), [5, 2]);
     assert.deepEqual(modifiers("teleport")[0].options[2], {id: "3", label: "3 extra recipients", cost: 3});
     assert.equal(modifiers("intangibility")[0].options[2].cost, 9);
-    assert.deepEqual(modifiers("slothspeed"), []);
-    assert.deepEqual(modifiers("boostlower-trait"), []);
+    assert.deepEqual(modifiers("slothspeed")[0].options.map(option => option.id), ["sloth", "speed"]);
+    assert.deepEqual(modifiers("boostlower-trait")[0].options.map(option => option.id), ["boost", "lower"]);
     assert.deepEqual(fantasyPowerModifiers(power("fly")), []);
   } finally {
     delete globalThis.game;

@@ -41,6 +41,24 @@ export async function boundedRead(read, timeout = 8000) {
   } finally { clearTimeout(timer); }
 }
 
+// Limit simultaneous socket requests on hosted worlds. Preserve pack order even
+// if an index is missing, slow or denied to this user.
+export async function readPackIndexes(packs, fields) {
+  const results = new Array(packs.length);
+  let cursor = 0;
+  async function worker() {
+    while (cursor < packs.length) {
+      const i = cursor++;
+      try {
+        const value = await boundedRead(() => packs[i].getIndex({fields}));
+        results[i] = {status: "fulfilled", value};
+      } catch (reason) { results[i] = {status: "rejected", reason}; }
+    }
+  }
+  await Promise.all(Array.from({length: Math.min(4, packs.length)}, worker));
+  return results;
+}
+
 export function catalogRow(record, source) {
   const cr = record.flags?.[MODULE_ID]?.npc?.cr;
   const inspectable = source.inspectable;

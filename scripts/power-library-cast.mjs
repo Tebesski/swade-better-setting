@@ -1,9 +1,9 @@
 import {t} from "./i18n.mjs";
+import {powerBook} from "./fantasy-companion-data.mjs";
 import {POWERS, SETTING, powerKey} from "./power-library-data.mjs";
 
 const label = (key, data) => t(`${SETTING}.PowerLibrary.${key}`, data);
 const originalPools = new WeakMap();
-const guardedDialogs = new WeakSet();
 const queues = new WeakMap();
 const timing = new WeakSet();
 const castAPI = () => game.modules.get(POWERS)?.api;
@@ -36,25 +36,11 @@ function prepareRateOfFire(roll, cast) {
 
 function prepareCast(app, cast) {
   const {item, roll} = app.ctx;
-  if (!fromFantasyLibrary(item)) return;
+  if (powerBook(item) !== "fantasy") return;
   if (powerKey(item) === "bolt") prepareRateOfFire(roll, cast);
-  if (!cast.noPP && !item.system.innate && Number.isFinite(app.sbsCastingTotal)) {
+  if (fromFantasyLibrary(item) && !cast.noPP && !item.system.innate && Number.isFinite(app.sbsCastingTotal)) {
     cast.libraryCost = app.sbsCastingTotal;
   }
-}
-
-function guardCost(app, root) {
-  const {item, roll} = app.ctx ?? {};
-  if (!fromFantasyLibrary(item) || !roll?.terms[0]?.options?.sbpPowerCast || guardedDialogs.has(root)) return;
-  guardedDialogs.add(root);
-  root.addEventListener("submit", event => {
-    if (event.submitter?.dataset.action === "cancel" || event.submitter?.dataset.action === "close") return;
-    const cast = app.ctx.roll.terms[0]?.options?.sbpPowerCast;
-    if (!Number.isFinite(cast?.libraryCost) || item.canExpendResources(cast.libraryCost)) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    ui.notifications.warn(label("InsufficientPP", {power: item.name, cost: cast.libraryCost}));
-  }, {capture: true});
 }
 
 async function settleCast(message) {
@@ -69,14 +55,17 @@ async function settleCast(message) {
   const pending = previous.catch(() => {}).then(async () => {
     const settled = actor.flags[SETTING]?.paidPowerLibraryCasts ?? [];
     const alreadySpent = settled.find(entry => entry.id === cast.id)?.spent ?? 0;
-    const charge = cast.successes ? cast.libraryCost : Math.min(1, cast.libraryCost);
+    const charge = (cast.activated ?? cast.successes) ? cast.libraryCost : Math.min(1, cast.libraryCost);
     const cost = charge - alreadySpent;
     if (cost <= 0) return;
     const pool = item.system.arcane || "general";
     const value = actor._source.system.powerPoints?.[pool]?.value;
     if (!Number.isFinite(value)) return;
-    if (cost > value) ui.notifications.warn(label("InsufficientPP", {power: item.name, cost}));
-    await actor.update({[`system.powerPoints.${pool}.value`]: Math.max(0, value - cost),
+    if (cost > value) {
+      ui.notifications.warn(label("InsufficientPP", {power: item.name, cost}));
+      return;
+    }
+    await actor.update({[`system.powerPoints.${pool}.value`]: value - cost,
       [`flags.${SETTING}.paidPowerLibraryCasts`]: [...settled.filter(entry => entry.id !== cast.id).slice(-99), {id: cast.id, spent: charge}]});
   });
   queues.set(actor, pending);
@@ -89,7 +78,7 @@ async function recordTimeStop(message) {
   const cast = castAPI()?.getCastContext?.(message);
   if (!cast?.successes) return;
   const item = fromUuid(cast.itemUuid);
-  if (!fromFantasyLibrary(item) || powerKey(item) !== "time-stop") return;
+  if (powerBook(item) !== "fantasy" || powerKey(item) !== "time-stop") return;
   timing.add(message);
   try {
     const roll = await new Roll("1d4 + 1").evaluate();
@@ -107,14 +96,12 @@ function resolveLibraryCast(message) {
 
 export function registerPowerLibraryCasting() {
   const ritualOnly = (_actor, _trait, _roll, _modifiers, {item, sbsResistance} = {}) => {
-    if (sbsResistance || !fromFantasyLibrary(item) || powerKey(item) !== "mystic-intervention") return;
+    if (sbsResistance || powerBook(item) !== "fantasy" || powerKey(item) !== "mystic-intervention") return;
     ui.notifications.warn(label("RitualOnly"));
-    return false;
   };
   Hooks.on("swadePreRollSkill", ritualOnly);
   Hooks.on("swadePreRollAttribute", ritualOnly);
   Hooks.on("swadeBetterPowersPrepareCast", prepareCast);
-  Hooks.on("renderApplicationV2", guardCost);
   Hooks.on("createChatMessage", resolveLibraryCast);
   Hooks.on("updateChatMessage", (message, changes) => { if (changes.rolls) resolveLibraryCast(message); });
   Hooks.on("renderChatMessageHTML", (message, root) => {

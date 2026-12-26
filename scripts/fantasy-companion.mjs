@@ -1,17 +1,30 @@
 import {t} from "./i18n.mjs";
-import {COMPANION, EFFECTS, FANTASY, SETTING, activeFantasyEffects, addModifier, additionalRecipientCosts, armorInterference,
-  companionItem, doubleShotUses, fantasyEffect, findRule, hours, itemKey, libraryEffectKeys, powerEffect, powerKeys, powerOptions, shieldSize, slug} from "./fantasy-companion-data.mjs";
+import {COMPANION, EFFECTS, FANTASY, SETTING, addModifier, additionalRecipientCosts, armorInterference,
+  companionItem, doubleShotUses, fantasyEffect, findRule, hours, itemKey, libraryEffectKeys, powerBook, powerEffect, powerKeys, powerOptions, shieldSize, slug, weaponDamageRules} from "./fantasy-companion-data.mjs";
+import {bookPowerDefaults, POWERS} from "./power-library-data.mjs";
 
 const text = (key, data) => t(`${SETTING}.Fantasy.${key}`, data);
 const enabled = () => game.modules.get(COMPANION)?.active && game.settings.get(SETTING, FANTASY);
+const bookEnabled = item => {
+  const book = powerBook(item);
+  return book === "core" || book === "fantasy" && enabled();
+};
+const raiseEffects = new Set(["protection", "deflection", "fly", "blind", "relief", "burrow", "wall-walker", "darksight",
+  "environmental-protection", "invisibility", "farsight", "entangle", "confusion", "slothspeed", "smite", "boostlower-trait"]);
 const combatAPI = () => game.modules.get("swade-better-combat")?.api;
 const currentActions = new WeakSet();
-const blindPrompts = new WeakSet();
+const recoveryPrompts = new WeakSet();
 const sightTraits = new Set(["fighting", "shooting", "athletics", "notice", "thievery", "repair", "healing", "survival", "driving", "piloting", "boating"]);
 const climbingFlags = new Set(["climb", "climbing", "wall-walker-climb"]);
 const flags = actor => game.modules.get(EFFECTS)?.api?.getFlags?.(actor) ?? actor.flags?.[EFFECTS]?.tags ?? [];
 const isMajor = item => item.system.major === true;
-const active = (actor, key) => activeFantasyEffects(actor).filter(effect => effect.flags[SETTING][FANTASY].key === key);
+const active = (actor, key) => {
+  const matches = [];
+  for (const effect of actor?.effects ?? []) {
+    if (effect.flags?.[SETTING]?.[FANTASY]?.key === key && effect.active) matches.push(effect);
+  }
+  return matches;
+};
 const rule = effect => effect.flags[SETTING][FANTASY];
 const maxRule = (actor, key, field) => Math.max(0, ...active(actor, key).map(effect => Number(rule(effect)[field]) || 0));
 const append = (mods, label, value) => { if (value && !mods.some(mod => mod.label === label)) mods.push({label, value}); };
@@ -28,20 +41,30 @@ export function fantasyCastingEntry(edge) {
 }
 
 export function fantasyPower(item) {
-  if (!enabled() || !companionItem(item, "swade-fc-powers")) return null;
+  if (!bookEnabled(item)) return null;
   const key = itemKey(item);
-  if (!powerKeys.has(key) && !(item.flags?.[SETTING]?.powerLibrary?.book === "fantasy" && libraryEffectKeys.has(key))) return null;
-  return {key, effect: options => powerEffect(item, options)};
+  if (!powerKeys.has(key) && !libraryEffectKeys.has(key)) return null;
+  return {key, hasRaise: raiseEffects.has(key), effect: options => powerEffect(item, options)};
 }
 
 export function fantasyPowerModifiers(item) {
-  if (!enabled() || !companionItem(item, "swade-fc-powers")) return [];
+  if (!bookEnabled(item)) return [];
   const key = itemKey(item);
+  const saved = item.flags?.[POWERS]?.powerModifiers;
+  // Preserve authored options. Add only previously unavailable mode choices
+  // to an existing library power, without parsing its description again.
+  if (saved?.length && !["slothspeed", "deflection", "relief", "confusion", "arcane-protection", "boostlower-trait"].includes(key)) return [];
+  const defaults = bookPowerDefaults(item).modifiers;
+  if (defaults.length && !saved?.length) return defaults;
+  if (saved?.length) return defaults.filter(modifier => modifier.id === `fc-${key}` || modifier.id === "greater-arcane-protection");
   const config = powerOptions[key];
   const modifiers = config ? [{
     id: `fc-${key}`, name: text(config.name),
     options: config.options.map(([id, label, cost]) => ({id, label: text(label), cost}))
   }] : [];
+  if (key === "arcane-protection" && powerBook(item) === "fantasy") modifiers.push({
+    id: "greater-arcane-protection", name: text("GreaterArcaneProtection"), options: [{id: "base", label: "", cost: 2}]
+  });
   const cost = additionalRecipientCosts.get(key);
   if (cost) modifiers.push({
     id: "fc-additional-recipients", name: text("AdditionalRecipients"),
@@ -53,6 +76,18 @@ export function fantasyPowerModifiers(item) {
   return modifiers;
 }
 
+export function bookPowerRaises(item) {
+  if (!bookEnabled(item)) return [];
+  const key = itemKey(item);
+  if (key === "bolt") return [{id: "raise", level: 1, changes: [
+    {id: "raised-damage", type: "addDamageDice", enabled: true, system: {formula: "1d6x"}}
+  ]}];
+  // Template changes (including raised area damage) run in Better Templates.
+  // Only expose the level to the power picker, as for a saved template.
+  if (!["blast", "burst", "fear", "havoc", "slumber", "stun"].includes(key)) return [];
+  return bookPowerDefaults(item).automation?.raises.map(({id, level}) => ({id, level, changes: []})) ?? [];
+}
+
 function withinVisionRange(source, target, range) {
   if (!source || !target || source.parent !== target.parent || source.level !== target.level) return false;
   if (source === target) return true;
@@ -60,12 +95,13 @@ function withinVisionRange(source, target, range) {
 }
 
 export function fantasyVision(actor, penalty, source, target) {
-  if (!actor || !enabled() || penalty >= 0) return penalty;
-  if (findRule(actor, "ability", "blindsense") || findRule(actor, "ability", "night-vision")) return 0;
-  if (withinVisionRange(source, target, 10) && (findRule(actor, "ability", "dark-vision")
+  if (!actor || penalty >= 0) return penalty;
+  const companion = enabled();
+  if (companion && (findRule(actor, "ability", "blindsense") || findRule(actor, "ability", "night-vision"))) return 0;
+  if (companion && withinVisionRange(source, target, 10) && (findRule(actor, "ability", "dark-vision")
     || findRule(actor, "ability", "echolocation") && !flags(actor).includes("cannot-hear"))) return 0;
   if (actor.statuses?.has("blind")) return penalty;
-  const relief = Math.max(maxRule(actor, "darksight", "illumination"), readiedGear(actor, "elf-goggles") ? 4 : 0);
+  const relief = Math.max(maxRule(actor, "darksight", "illumination"), companion && readiedGear(actor, "elf-goggles") ? 4 : 0);
   return penalty <= -6 && relief < 6 ? penalty : Math.min(0, penalty + relief);
 }
 
@@ -107,16 +143,16 @@ function resistSource(options) {
 }
 
 function rollModifiers(actor, trait, _roll, mods, options = {}) {
-  if (!enabled()) return;
+  const companion = enabled();
   const item = options.item;
   const isResistance = options.sbsResistance || options.sbeOpposition || options.sbeResponse
     || options.effectFlags?.includes("power-resistance");
-  if (isResistance) {
+  if (companion && isResistance) {
     const sensitivity = findRule(actor, "hindrance", "arcane-sensitivity");
     if (sensitivity && (resistSource(options)?.type === "power" || options.effectFlags?.includes("power-resistance"))) {
       append(mods, sensitivity.name, isMajor(sensitivity) ? -4 : -2);
     }
-  } else if (item?.type === "power" && item.actor === actor && !options.sbeRequest) {
+  } else if (companion && item?.type === "power" && item.actor === actor && !options.sbeRequest) {
     const armor = findRule(actor, "hindrance", "armor-interference");
     if (armor && armorInterference(actor, isMajor(armor))) append(mods, armor.name, -4);
     const actingFlags = flags(actor);
@@ -136,7 +172,7 @@ function rollModifiers(actor, trait, _roll, mods, options = {}) {
     const source = active(actor, "wall-walker")[0];
     if (source) append(mods, source.name, 4);
   }
-  if (skill === "thievery" && rollFlags.includes("pick-lock")) {
+  if (companion && skill === "thievery" && rollFlags.includes("pick-lock")) {
     const tools = actor.itemTypes?.gear?.some(item => itemKey(item) === "thieves-tools"
       && Number(item.system.quantity) > 0 && Number(item.system.equipStatus) >= 1);
     if (!tools) append(mods, text("MissingThievesTools"), -2);
@@ -147,23 +183,33 @@ function rollModifiers(actor, trait, _roll, mods, options = {}) {
   }
 }
 
-async function recoverBlind(actor, previous, combat) {
-  const effect = active(actor, "blind").sort((a, b) => rule(a).value - rule(b).value)[0];
-  if (!effect || blindPrompts.has(effect)
-    || effect.start.combat?.id === combat.id && effect.start.round === previous.round && effect.start.turn === previous.turn) return;
-  blindPrompts.add(effect);
+async function recoverPowers(actor, effects, previous, combat) {
+  if (recoveryPrompts.has(actor)) return;
+  recoveryPrompts.add(actor);
   try {
-    const additionalMods = rule(effect).strong ? [{label: text("Strong"), value: -2}] : [];
-    const roll = await actor.rollAttribute("vigor", {title: text("ShakeOffBlind"), flavour: text("ShakeOffBlind"),
-      sbsResistance: true, effectFlags: ["nonvisual", "power-resistance"], additionalMods});
-    if (!actor.effects.has(effect.id) || roll?.isCritfail || !(roll?.successes > 0)) return;
-    if (roll.successes > 1 || rule(effect).value === -2) await effect.delete();
-    else await effect.setFlag(SETTING, FANTASY, {...rule(effect), value: -2});
-  } finally { blindPrompts.delete(effect); }
+    for (const effect of effects) {
+      if (!effect.active || !actor.effects.has(effect.id) ||
+        effect.start?.combat?.id === combat.id && effect.start.round === previous.round && effect.start.turn === previous.turn) continue;
+      const data = rule(effect);
+      const blind = data.key === "blind";
+      const title = blind ? text("ShakeOffBlind") : text("ShakeOffPower", {name: effect.name});
+      const additionalMods = data.strong ? [{label: text("Strong"), value: -2}] : [];
+      const roll = await actor.rollAttribute(blind ? "vigor" : "spirit", {title, flavour: title,
+        sbsResistance: true, effectFlags: ["nonvisual", "power-resistance"], additionalMods});
+      if (!actor.effects.has(effect.id) || roll?.isCritfail || !(roll?.successes > 0)) continue;
+      if (roll.successes === 1 && blind && data.value < -2) {
+        await effect.setFlag(SETTING, FANTASY, {...data, value: -2});
+      } else if (roll.successes === 1 && data.lowering && data.delta < -2) {
+        const changes = foundry.utils.deepClone(effect._source.system.changes);
+        changes[0].value = -2;
+        await effect.update({"system.changes": changes, [`flags.${SETTING}.${FANTASY}.delta`]: -2});
+      } else await effect.delete();
+    }
+  } finally { recoveryPrompts.delete(actor); }
 }
 
 function modifyAttack(context, token, result) {
-  if (!enabled() || context.rollType !== "trait" || !context.roll?.includes("attack") || context.response || context.opposition) return;
+  if (context.rollType !== "trait" || !context.roll?.includes("attack") || context.response || context.opposition) return;
   const actor = token?.actor;
   if (!actor) return;
   const kind = context.roll.includes("melee") ? "melee" : context.roll.includes("ranged") ? "ranged" : null;
@@ -172,7 +218,7 @@ function modifyAttack(context, token, result) {
   if (deflection) addModifier(result, deflection.name, rule(deflection).value);
   if (context.roll.includes("nonvisual")) return;
   const invisible = active(actor, "invisibility").sort((a, b) => rule(a).value - rule(b).value)[0];
-  const cloak = invisible ? null : readiedGear(actor, "cloak-of-invisibility");
+  const cloak = invisible || !enabled() ? null : readiedGear(actor, "cloak-of-invisibility");
   if (!invisible && !cloak) return;
   const attacker = context.actorUuid && foundry.utils.fromUuidSync(context.actorUuid);
   if (findRule(attacker, "ability", "blindsense")) return;
@@ -190,7 +236,6 @@ export function fantasyGangUpRelief(actor) {
 }
 
 export function fantasyRangeRelief(actor, modifiers, labels) {
-  if (!enabled()) return;
   const reduction = maxRule(actor, "farsight", "rangeReduction");
   if (!reduction) return;
   for (const mod of modifiers) {
@@ -209,6 +254,10 @@ export function fantasyEvasion(actor, item) {
 }
 
 export function fantasyTemplateAutomation(item) {
+  if (item?.type === "power") {
+    if (!bookEnabled(item) || item.flags?.["swade-better-templates"]?.automation) return null;
+    return bookPowerDefaults(item).automation ?? null;
+  }
   if (!enabled() || !companionItem(item, "swade-fc-gear") || itemKey(item) !== "smokestick") return null;
   const dark = game.modules.get("swade-better-combat")?.active ? game.settings.get("swade-better-combat", "illumination-dark") : .8;
   return {enabled: true, label: item.name, shapes: ["medium"], selectTokensOnPlacement: false,
@@ -229,6 +278,13 @@ function doubleShotMode(item) {
   return null;
 }
 
+async function confirmRuleExceptions(title, warnings) {
+  return !warnings.length || foundry.applications.api.DialogV2.confirm({
+    window: {title}, content: warnings.map(warning => `<p>${foundry.utils.escapeHTML(warning)}</p>`).join("") +
+      `<p>${foundry.utils.escapeHTML(text("ContinueAnyway"))}</p>`, rejectClose: false
+  });
+}
+
 async function doubleShot(item) {
   const actor = item.actor;
   const mode = doubleShotMode(item);
@@ -242,22 +298,25 @@ async function doubleShot(item) {
     const period = encounter?.started && combatant ? `${encounter.id}:${encounter.round}:${combatant.id}` : null;
     const use = actor.flags?.[SETTING]?.fantasyDoubleShot;
     const used = period && use?.period === period ? use.count : 0;
-    if (period && (combatant.actor !== actor || used >= doubleShotUses(actor))) return ui.notifications.warn(text("DoubleShotLimit"));
+    const warnings = [];
+    if (period && (combatant.actor !== actor || used >= doubleShotUses(actor))) warnings.push(text("DoubleShotLimit"));
     const ammunition = mode.ammo && actor.items.getName(item.system.ammo);
     const tracked = !mode.ammo || game.settings.get("swade", "ammoManagement");
     const resource = mode.ammo ? ammunition : item;
     const charges = resource?.type === "consumable" && resource.system.charges?.hasCharges;
     const path = charges ? "system.charges.value" : "system.quantity";
     const count = () => charges ? resource.system.charges.value : resource?.system.quantity;
-    if (tracked && !(count() >= 2)) return ui.notifications.warn(text("TwoProjectiles"));
-    if (game.user.targets.size > 1) return ui.notifications.warn(text("OneDoubleShotTarget"));
+    const spendAmmo = tracked && count() >= 2;
+    if (tracked && !spendAmmo) warnings.push(text("TwoProjectiles"));
+    if (game.user.targets.size > 1) warnings.push(text("OneDoubleShotTarget"));
+    if (!await confirmRuleExceptions(text("DoubleShot"), warnings)) return;
     const spend = async () => {
       if (!item.isReadied || (period && (encounter.combatant?.id !== combatant.id || period !== `${encounter.id}:${encounter.round}:${combatant.id}`))) return false;
-      if (tracked && (count() < 2 || !await resource.update({[path]: count() - 2}))) return false;
+      if (spendAmmo && (count() < 2 || !await resource.update({[path]: count() - 2}))) return false;
       try {
         if (period && !await actor.setFlag(SETTING, "fantasyDoubleShot", {period, count: used + 1})) throw new Error(text("UseFailed"));
       } catch (error) {
-        if (tracked) await resource.update({[path]: count() + 2});
+        if (spendAmmo) await resource.update({[path]: count() + 2});
         throw error;
       }
       return true;
@@ -314,9 +373,9 @@ async function useSmokestick(item) {
 async function applyBarding(item) {
   const targets = [...game.user.targets];
   const actor = targets.length === 1 ? targets[0].actor : null;
-  if (!actor?.isOwner || !(actor.system.attributes?.smarts?.animal || flags(actor).includes("animal"))) {
-    return ui.notifications.warn(text("AnimalRecipient"));
-  }
+  if (!actor?.isOwner) return ui.notifications.warn(text("AnimalRecipient"));
+  if (!actor.system.attributes?.smarts?.animal && !flags(actor).includes("animal")
+    && !await confirmRuleExceptions(item.name, [text("NotAnimal")])) return;
   if (currentActions.has(actor) || active(actor, "arcane-barding").length) return;
   currentActions.add(actor);
   try {
@@ -375,11 +434,21 @@ function renderActions(app, root) {
 }
 
 export function registerFantasyCompanion() {
-  if (!game.modules.get(COMPANION)?.active) return;
-  game.settings.register(SETTING, FANTASY, {name: `${SETTING}.Fantasy.Name`, hint: `${SETTING}.Fantasy.Hint`,
+  if (game.modules.get(COMPANION)?.active) game.settings.register(SETTING, FANTASY, {name: `${SETTING}.Fantasy.Name`, hint: `${SETTING}.Fantasy.Hint`,
     scope: "world", config: true, type: Boolean, default: true});
   Hooks.on("swadePreRollSkill", rollModifiers);
   Hooks.on("swadePreRollAttribute", rollModifiers);
+  Hooks.on("swadeBetterEffectsRollContext", (context, actor, item) => {
+    if (context.rollType === "damage" && item?.type === "weapon") weaponDamageRules(context, actor, item, enabled());
+  });
+  Hooks.on("swadeBetterEffectsTargetFlags", (context, _token, actor, item, flags) => {
+    if (context.rollType === "damage" && !item && actor?.statuses?.has("vulnerable") && !flags.includes("vulnerable")) flags.push("vulnerable");
+  });
+  Hooks.on("swadeRollDamage", (actor, item, _roll, modifiers) => {
+    if (item?.type !== "weapon" || game.modules.get(EFFECTS)?.api?.supportsWeaponDamageRules) return;
+    const smite = active(actor, "smite").find(effect => rule(effect).subject === item.id);
+    if (smite) append(modifiers, smite.name, rule(smite).value);
+  });
   Hooks.on("swadeBetterEffectsTraitAdjustment", modifyAttack);
   Hooks.on("swadeBetterEffectsEquipmentFlags", (actor, equipment) => {
     if (!enabled()) return;
@@ -400,12 +469,18 @@ export function registerFantasyCompanion() {
     else toughness.value += 2;
   });
   Hooks.on("combatTurnChange", (combat, previous, current) => {
-    if (!enabled() || combat.system?.awaitingNextRound
+    if (combat.system?.awaitingNextRound
       || previous.round === current.round && previous.combatantId === current.combatantId) return;
     const actor = combat.combatants.get(previous.combatantId)?.actor;
-    if (!actor?.isOwner || !active(actor, "blind").length) return;
+    if (!actor?.isOwner) return;
+    const recoverable = [];
+    for (const effect of actor.effects) {
+      const data = effect.flags?.[SETTING]?.[FANTASY];
+      if (data && (data.key === "blind" || data.key === "slothspeed" && !data.speed || data.lowering) && effect.active) recoverable.push(effect);
+    }
+    if (!recoverable.length) return;
     const owner = game.users.find(user => user.active && !user.isGM && actor.testUserPermission(user, "OWNER")) ?? game.users.activeGM;
-    if (owner?.id === game.user.id) void recoverBlind(actor, previous, combat).catch(error => console.error(SETTING, error));
+    if (owner?.id === game.user.id) void recoverPowers(actor, recoverable, previous, combat).catch(error => console.error(SETTING, error));
   });
   Hooks.on("createChatMessage", message => {
     const roll = message.significantRoll;

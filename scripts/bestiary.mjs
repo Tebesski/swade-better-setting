@@ -1,7 +1,7 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {inWoundRange, npcNameSearch} from "./bestiary-data.mjs";
 import {BestiaryCatalog, ROW_FIELDS, bestiarySources, catalogRow, importBestiaryNPC} from "./bestiary-catalog.mjs";
-import {sourceFilterNames} from "./compendium-sources.mjs";
+import {preferBookGroups, sourceFilterNames} from "./compendium-sources.mjs";
 import {wrapMethod} from "./integrations.mjs";
 import {ChoicePicker} from "./picker.mjs";
 import {MODULE_ID, normalizeName} from "./skills.mjs";
@@ -154,6 +154,7 @@ class BestiaryBrowser extends HandlebarsApplicationMixin(ApplicationV2) {
           source.rows = [...index.values()].filter(entry => entry.type === "npc").map(entry => catalogRow(entry, source));
         }));
       }
+      preferBookGroups(packs, "npc");
       this.sources = packs.filter(source => source.rows?.length || this.failed.has(source.name));
       const names = sourceFilterNames(this.sources.map(({key, pack}) => [key, pack.title, pack]), game);
       for (const source of this.sources) source.name = names.get(source.key);

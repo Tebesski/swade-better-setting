@@ -5,6 +5,16 @@ export const FANTASY = "fantasyCompanion";
 
 export const slug = value => String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 export const itemKey = item => slug(item?.system?.swid || item?.name);
+export function powerBook(item) {
+  if (item?.type !== "power") return;
+  const library = item.flags?.[SETTING]?.powerLibrary?.book;
+  if (library === "core" || library === "fantasy") return library;
+  for (const uuid of [item.uuid, item._stats?.compendiumSource, item._source?._stats?.compendiumSource, item.flags?.core?.sourceId]) {
+    if (typeof uuid !== "string") continue;
+    if (uuid.startsWith("Compendium.swade-fantasy-companion.swade-fc-powers.")) return "fantasy";
+    if (uuid.startsWith("Compendium.swade-core-rules.swade-powers.")) return "core";
+  }
+}
 export function companionItem(item, pack) {
   if (!item) return false;
   const prefix = `Compendium.${COMPANION}.${pack ? `${pack}.` : "swade-fc-"}`;
@@ -34,12 +44,46 @@ export const rounds = value => ({value, units: "rounds", expiry: "turnEnd"});
 export const hours = value => ({value, units: "hours"});
 
 // These effects use the Companion's success/raise rules. Explicit item automation takes priority.
-export function powerEffect(item, {raised = false, option, target, duration = rounds(5)} = {}) {
+export function powerEffect(item, {raised = false, option, target, subject, modifiers = {}, duration = rounds(5)} = {}) {
   const key = itemKey(item);
   const tags = [key];
   let statuses;
   let data;
   switch (key) {
+    case "smite": {
+      const weapon = target?.items?.get(subject);
+      if (!weapon || weapon.type !== "weapon") return null;
+      const greater = !!modifiers["greater-smite"];
+      data = {subject: weapon.id, value: 2 + (raised ? 2 : 0) + (greater ? 2 : 0),
+        changes: greater ? [change(`@Weapon{${weapon.id}}[system.isHeavyWeapon]`, true)] : []};
+      break;
+    }
+    case "boostlower-trait": {
+      // The choice comes from another client. Rebuild the change key from the
+      // recipient's own documents. Never accept an effect path from the dialog.
+      const attribute = ["agility", "smarts", "spirit", "strength", "vigor"].includes(subject);
+      const trait = attribute ? target?.system?.attributes?.[subject] : target?.items?.get(subject);
+      if (!trait || (!attribute && trait.type !== "skill")) return null;
+      const prefix = attribute ? `system.attributes.${subject}.die` : `@Skill{${trait.id}}[system.die`;
+      const path = prop => prefix + "." + prop + (attribute ? "" : "]");
+      const sides = Number((attribute ? trait : trait.system).die?.sides);
+      if (!Number.isFinite(sides)) return null;
+      const lowering = option === "lower";
+      const previous = activeFantasyEffects(target).find(effect => {
+        const rule = effect.flags[SETTING][FANTASY];
+        return rule.key === key && rule.subject === subject && rule.lowering === lowering;
+      });
+      const base = sides - (previous?.flags[SETTING][FANTASY].delta ?? 0);
+      const steps = raised ? 4 : 2;
+      const delta = lowering ? -Math.min(steps, Math.max(0, base - 4)) : steps;
+      const greater = !!modifiers["greater-boost-lower-trait"];
+      const changes = [add(path("sides"), delta)];
+      if (lowering && greater) changes.push(add(path("modifier"), -2));
+      tags.push(lowering ? "lower-trait" : "boost-trait");
+      data = {subject, delta, lowering, greater, raised, changes, strong: lowering && !!modifiers.strong,
+        ...(lowering && {duration: {value: null, units: "rounds"}})};
+      break;
+    }
     case "protection":
       data = {changes: [add(raised ? "system.stats.toughness.value" : "system.stats.toughness.armor", 2)]};
       break;
@@ -74,9 +118,22 @@ export function powerEffect(item, {raised = false, option, target, duration = ro
       data = {duration: {value: null, units: "rounds"}, value: raised ? -4 : -2, strong: option === "strong"};
       break;
     case "relief":
-      if (item.flags?.[SETTING]?.powerLibrary && option !== "numb") return null;
+      if (option === "recover") return {key, recover: true};
       data = {duration: hours(1), changes: [add("system.woundsOrFatigue.ignored", raised ? 2 : 1)]};
       break;
+    case "slothspeed": {
+      const speed = option === "speed";
+      tags.push(speed ? "speed" : "sloth");
+      const changes = [{key: "system.pace", phase: "initial", type: "multiply", value: speed ? 2 : .5}];
+      if (speed && modifiers.quickness) changes.push(add("sbe.map", -2));
+      if (speed && raised) changes.push(change("sbe.suppress", "running"));
+      data = {duration: speed ? rounds(5) : {value: null, units: "rounds"},
+        changes,
+        speed, raised, strong: !speed && !!modifiers.strong, quickness: speed && !!modifiers.quickness, dash: speed && !!modifiers.dash};
+      break;
+    }
+    case "stun":
+      return {key, reference: "status:stunned", retainDuration: true};
     case "entangle":
       statuses = [raised ? "bound" : "entangled"];
       data = {duration: {value: null, units: "rounds"}};
@@ -107,7 +164,7 @@ export function powerEffect(item, {raised = false, option, target, duration = ro
 
 export const powerKeys = new Set(["protection", "fly", "darksight", "deflection", "invisibility",
   "environmental-protection", "farsight", "blind", "relief", "burrow", "wall-walker"]);
-export const libraryEffectKeys = new Set(["entangle", "confusion", "beast-friend", "disguise", "speak-language", "mind-link", "intangibility", "scrying"]);
+export const libraryEffectKeys = new Set(["entangle", "confusion", "beast-friend", "disguise", "speak-language", "mind-link", "intangibility", "scrying", "stun", "slothspeed", "smite", "boostlower-trait"]);
 
 export const powerOptions = {
   fly: {name: "SwiftFlight", options: [["swift", "SwiftFlight", 5]]},
@@ -125,6 +182,36 @@ export const additionalRecipientCosts = new Map([
   ["mind-link", 1], ["fly", 2], ["puppet", 2], ["disguise", 1],
   ["deflection", 1], ["arcane-protection", 1], ["detectconceal-arcana", 1], ["plane-shift", 1]
 ]);
+
+export function weaponDamageRules(context, actor, weapon, companion) {
+  if (context.rollType !== "damage" || weapon?.type !== "weapon" || !actor) return;
+  const rules = context.attackerRules ??= [];
+  // The regular bonus and its upgrade replace one another. Evaluate their
+  // condition inside Better Effects for each target, including mixed groups.
+  const assassin = findRule(actor, "edge", "assassin");
+  const trait = slug(context.skill?.name || weapon.system?.actions?.trait || "");
+  const sneak = companion && (!trait || /^(fighting|shooting|athletics|athletics-throwing)$/.test(trait))
+    && findRule(actor, "edge", "sneak-attack");
+  const edge = sneak || assassin;
+  if (edge && !rules.some(r => r.selector === "outgoing-damage" &&
+    (r.label === edge.name || (assassin && r.label === assassin.name) || ["assassin", "sneak-attack"].includes(slug(r.label))))) {
+    rules.push({label: edge.name, selector: "outgoing-damage", type: "add", value: sneak ? "1d6x" : 2,
+      predicate: {op: "any", children: [
+        {op: "flag", source: "target", flag: "vulnerable"},
+        {op: "flag", source: "roll", flag: "the-drop"},
+        ...(context.targetUuids?.length > 1 ? [] : [{op: "flag", source: "roll", flag: "target-is-vulnerable"}])
+      ]}});
+  }
+  const smite = activeFantasyEffects(actor).find(effect => {
+    const data = effect.flags[SETTING][FANTASY];
+    return data.key === "smite" && data.subject === weapon.id;
+  });
+  if (smite && !rules.some(r => r.selector === "outgoing-damage" && r.label === smite.name)) {
+    const bonus = smite.flags[SETTING][FANTASY].value;
+    rules.push({label: smite.name, selector: "outgoing-damage", type: "add", value: bonus});
+    context.magicalDamageBonus = bonus;
+  }
+}
 
 export function shieldSize(item) {
   return Number(item.system?.parry) >= 2 ? "medium" : Number(item.system?.parry) === 1 ? "light" : null;

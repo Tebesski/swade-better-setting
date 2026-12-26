@@ -53,7 +53,7 @@ function optionChanges(key, modifier) {
 
 function publishedModifiers(doc, key) {
   const description = doc.system.description ?? "";
-  if (!description) return [];
+  if (!description || !/modifiers/i.test(description) || typeof DOMParser === "undefined") return [];
   const root = new DOMParser().parseFromString(description, "text/html").body;
   for (const heading of root.querySelectorAll("strong, b, h2, h3, h4, h5")) {
     if (!/^modifiers\s*:?$/i.test(heading.textContent.trim())) continue;
@@ -63,14 +63,14 @@ function publishedModifiers(doc, key) {
     if (!list?.matches("ul, ol")) continue;
     const entries = [...list.children];
     const modifiers = entries.flatMap(entry => {
-      const header = entry.firstElementChild;
+      const header = entry.querySelector(":scope > strong, :scope > b, :scope > p:first-child > strong:first-child, :scope > p:first-child > b:first-child");
       const match = header?.matches("strong, b") && header.textContent.trim().match(/^(.+?)\s+\((.+)\)\s*:?$/);
       if (!match) return [];
       const [, name, price] = match;
       const id = names[slug(name)] ?? slug(name);
       const amounts = price.split("/").map(value => value.trim());
       const copy = entry.cloneNode(true);
-      copy.firstElementChild.remove();
+      copy.querySelector("strong, b").remove();
       const detail = copy.innerHTML.trim();
       if (key === "summon-ally" && ["combat-edge", "increased-trait"].includes(id)) {
         return [{id, name, description: detail, options: Array.from({length: id === "combat-edge" ? 3 : 10}, (_, i) => ({
@@ -128,6 +128,8 @@ function assignModifiers(doc, key) {
     confusion: () => choice("fc-confusion", "Confusion", [["distracted", "Distracted"], ["vulnerable", "Vulnerable"]]),
     deflection: () => choice("fc-deflection", "Deflection", [["melee", "Melee"], ["ranged", "Ranged"]]),
     relief: () => choice("fc-relief", "Relief", [["numb", "Numb"], ["recover", "Recover"]]),
+    slothspeed: () => choice("fc-slothspeed", "MovementMode", [["sloth", "Sloth"], ["speed", "Speed"]]),
+    "boostlower-trait": () => choice("fc-boostlower-trait", "TraitMode", [["boost", "Boost"], ["lower", "Lower"]]),
     lightdarkness: () => choice("illumination", "Illumination", [["light", "Light"], ["darkness", "Darkness"]]),
     "summon-ally": () => choice("servant", "SummonedAlly", [["attendant", "Attendant"], ["bodyguard", "Bodyguard", 2],
       ["sentinel", "Sentinel", 4], ["mirror-self", "MirrorSelf", 6]]),
@@ -184,7 +186,8 @@ function templateProfile(doc, key, rules) {
     // which can be an ally. The generic region trigger uses the caster's turn.
     const field = (formula, options = {}) => damage(formula, {trigger: null, ...options});
     behaviors = [field("2d4x")];
-    additions.damage = {damage: [field("2d6x", {replaces: "damage"})], greater: [field("3d6x", {heavy: true, replaces: "damage"})]};
+    const increased = [field("2d6x", {replaces: "damage"})];
+    additions.damage = {base: increased, damage: increased, greater: [field("3d6x", {heavy: true, replaces: "damage"})]};
   } else if (key === "destroy-undead") {
     shapes = ["large"];
     max = 0;
@@ -228,13 +231,12 @@ export function prepareLibraryPower(doc, {book, originalUuid}) {
   doc.img = powerArt(key);
   doc.flags ??= {};
   doc.flags[SETTING] = {...doc.flags[SETTING], powerLibrary: {book, originalUuid}};
-  if (book !== "fantasy") return doc;
   doc.flags[EFFECTS] = {...doc.flags[EFFECTS], tags: [...new Set([...(doc.flags[EFFECTS]?.tags ?? []), "power", key])].filter(Boolean)};
   // The source lists a variable cost under its servant table and stores 0 PP.
-  if (key === "summon-ally") doc.system.pp = 1;
+  if (book === "fantasy" && key === "summon-ally") doc.system.pp = 1;
   const modifiers = assignModifiers(doc, key);
   if (modifiers.length) doc.flags[POWERS] = {...doc.flags[POWERS], powerModifiers: modifiers};
-  if (key === "bolt") doc.flags[POWERS].powerRaises = [{id: "raise", level: 1, changes: [powerDamage("raised-damage", "1d6x")]}];
+  if (key === "bolt") (doc.flags[POWERS] ??= {}).powerRaises = [{id: "raise", level: 1, changes: [powerDamage("raised-damage", "1d6x")]}];
   if (key === "blind") {
     const actions = doc.system.actions ??= {};
     actions.additional = {...actions.additional,
@@ -243,4 +245,22 @@ export function prepareLibraryPower(doc, {book, originalUuid}) {
   }
   templateProfile(doc, key, modifiers);
   return doc;
+}
+
+// Older library copies and directly imported book powers need the same defaults.
+// Project only the fields used by the parsers. Never mutate a live Item or retain
+// a document after it leaves Foundry's cache.
+const projections = new WeakMap();
+export function bookPowerDefaults(item) {
+  const key = powerKey(item);
+  const description = item.system?.description ?? "";
+  const language = globalThis.game?.i18n?.lang;
+  const cached = projections.get(item);
+  if (cached && cached.key === key && cached.description === description && cached.language === language) return cached;
+  const doc = {system: {description}, flags: {}};
+  const modifiers = assignModifiers(doc, key);
+  templateProfile(doc, key, modifiers);
+  const projection = {key, description, language, modifiers, automation: doc.flags[TEMPLATES]?.automation};
+  projections.set(item, projection);
+  return projection;
 }

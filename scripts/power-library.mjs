@@ -1,8 +1,10 @@
 import {boundedRead} from "./bestiary-catalog.mjs";
+import {bookKey} from "./compendium-sources.mjs";
+import {powerBook} from "./fantasy-companion-data.mjs";
 import {isPrimaryGM} from "./library.mjs";
 import {t} from "./i18n.mjs";
 import {POWERS, SETTING, TEMPLATES, optionalAreas, powerKey, prepareLibraryPower} from "./power-library-data.mjs";
-import {fromFantasyLibrary, registerPowerLibraryCasting} from "./power-library-cast.mjs";
+import {registerPowerLibraryCasting} from "./power-library-cast.mjs";
 
 const label = (key, data) => t(`${SETTING}.PowerLibrary.${key}`, data);
 const setting = "powerLibrariesInstalled";
@@ -15,19 +17,42 @@ let initializing;
 
 const packFor = key => game.packs.get(`world.${powerLibraries[key].name}`);
 
+const powerNames = entries => new Set(Array.from(entries.values()).filter(entry => entry.type === "power")
+  .map(entry => bookKey("power", entry.name)));
+
+function fantasySource() {
+  return [game.packs.get(powerLibraries.fantasy.source), packFor("fantasy")].find(pack => pack?.visible);
+}
+
+function redundantCorePack() {
+  const fantasy = fantasySource();
+  const core = packFor("core") ?? game.packs.get(powerLibraries.core.source);
+  if (!fantasy?.index?.size) return false;
+  if (!core?.index?.size) return !core;
+  const names = powerNames(fantasy.index);
+  for (const entry of core.index.values()) {
+    if (entry.type !== "power" || !names.has(bookKey("power", entry.name))) return false;
+  }
+  return true;
+}
+
 function installLibrary(book) {
   if (installs.has(book)) return installs.get(book);
   const operation = (async () => {
     const {name, title, source} = powerLibraries[book];
     const official = game.packs.get(source);
     if (!official) throw new Error(label("SourceUnavailable", {pack: label(title)}));
+    const catalogue = await boundedRead(() => official.getIndex());
+    const preferred = book === "core" && fantasySource();
+    const covered = preferred && powerNames(await boundedRead(() => preferred.getIndex()));
+    const eligible = catalogue.filter(entry => entry.type === "power" && (!covered || !covered.has(bookKey("power", entry.name))));
+    if (!eligible.length) return packFor(book);
     const pack = packFor(book) ?? await foundry.documents.collections.CompendiumCollection.createCompendium({
       name, label: label(title), type: "Item", system: "swade",
       ownership: {PLAYER: "OBSERVER", TRUSTED: "OBSERVER", ASSISTANT: "OWNER", GAMEMASTER: "OWNER"}
     });
     const owned = await boundedRead(() => pack.getIndex());
-    const catalogue = await boundedRead(() => official.getIndex());
-    const missing = catalogue.filter(entry => entry.type === "power" && !owned.has(entry._id)).map(entry => entry._id);
+    const missing = eligible.filter(entry => !owned.has(entry._id)).map(entry => entry._id);
     if (!missing.length) return pack;
     if (pack.locked) throw new Error(label("Locked", {pack: pack.title}));
     for (let i = 0; i < missing.length; i += 20) {
@@ -53,8 +78,9 @@ export function initializePowerLibraries() {
   initializing ??= (async () => {
     const completed = game.settings.get(SETTING, setting);
     const next = {...completed};
-    for (const [book, {source}] of Object.entries(powerLibraries)) {
-      if (!game.packs.has(source) || (completed[book] && packFor(book))) continue;
+    for (const book of ["fantasy", "core"]) {
+      const {source} = powerLibraries[book];
+      if (!game.packs.has(source) || completed[book] && (packFor(book) || book === "core" && redundantCorePack())) continue;
       try {
         await installLibrary(book);
         next[book] = true;
@@ -71,7 +97,7 @@ function report(error) {
 }
 
 export async function openPowerLibraries() {
-  const buttons = Object.entries(powerLibraries).map(([book, {title, source}]) => ({
+  const buttons = Object.entries(powerLibraries).filter(([book]) => book !== "core" || !redundantCorePack()).map(([book, {title, source}]) => ({
     action: book, label: label(title), icon: "fa-solid fa-book-open",
     disabled: !packFor(book) && !(isPrimaryGM() && game.packs.has(source)),
     tooltip: !game.packs.has(source) ? label("SourceUnavailable", {pack: label(title)}) : undefined
@@ -94,15 +120,22 @@ export async function openPowerLibraries() {
 }
 
 export function registerPowerLibraries() {
+  // Existing worlds may have a full Core pack. Keep its documents and UUIDs
+  // intact for old links, macros and actors. Leave custom additions accessible.
+  Hooks.on("renderCompendiumDirectory", (_app, root) => {
+    if (!packFor("core") || !redundantCorePack()) return;
+    root.querySelectorAll('[data-pack="world.better-setting-core-powers"], [data-entry-id="world.better-setting-core-powers"]')
+      .forEach(node => { node.hidden = true; });
+  });
   game.settings.register(SETTING, setting, {scope: "world", config: false, type: Object, default: {}});
   registerPowerLibraryCasting();
   Hooks.on("swadeBetterPowersDamageProperties", (item, message, properties, {action}) => {
-    if (action !== "damage" || !fromFantasyLibrary(item) || !["bolt", "blast", "burst"].includes(powerKey(item))) return;
+    if (action !== "damage" || !powerBook(item) || !["bolt", "blast", "burst", "damage-field"].includes(powerKey(item))) return;
     const choices = message.flags?.[TEMPLATES]?.castOptions?.modifierOptions ?? message.flags?.[POWERS]?.powerCast?.modifierOptions;
     if (choices?.damage === "greater") properties.isHeavyWeapon = true;
   });
   Hooks.on("swadeBetterPowersAdjustArcaneProtection", (item, cast, effect) => {
-    if (fromFantasyLibrary(item) && powerKey(item) === "arcane-protection" && cast.modifierOptions?.["greater-arcane-protection"] === "base") {
+    if (powerBook(item) === "fantasy" && powerKey(item) === "arcane-protection" && cast.modifierOptions?.["greater-arcane-protection"] === "base") {
       effect.flags[POWERS].arcaneProtection += 2;
     }
   });
@@ -118,7 +151,7 @@ export function registerPowerLibraries() {
     const api = game.modules.get(TEMPLATES)?.api;
     const behavior = api?.automationBehavior?.(region);
     const item = behavior && foundry.utils.fromUuidSync(behavior.system.itemUuid);
-    if (!fromFantasyLibrary(item) || powerKey(item) !== "damage-field") return;
+    if (!powerBook(item) || powerKey(item) !== "damage-field") return;
     const casterUuid = behavior.system.placerTokenUuid;
     const carrier = region._source.attachment?.token ?? (casterUuid && foundry.utils.fromUuidSync(casterUuid)?.id);
     if (carrier) void region.setFlag(SETTING, "damageFieldCarrier", carrier).catch(report);
@@ -136,13 +169,12 @@ export function registerPowerLibraries() {
     const cast = message && game.modules.get(POWERS)?.api?.getCastContext?.(message);
     if (!cast || cast.itemUuid !== region.flags.swade.origin) return;
     const item = foundry.utils.fromUuidSync(cast.itemUuid);
-    if (!fromFantasyLibrary(item)) return;
-    if (!cast.successes) { ui.notifications.warn(label("FailedCast")); return false; }
+    if (!powerBook(item)) return;
+    if (!cast.successes) { ui.notifications.warn(label("FailedCast")); return; }
     if (!optionalAreas.has(powerKey(item))) return;
     const chosen = cast.modifierOptions?.["area-of-effect"];
     if (region.flags.swade.preset === {small: "sbt", medium: "mbt", large: "lbt", stream: "stream"}[chosen]) return;
     ui.notifications.warn(label("AreaRequired"));
-    return false;
   });
   Hooks.on("preCreateRegionBehavior", behavior => {
     if (behavior.type !== "adjustDarknessLevel" || behavior.parent?.getFlag("swade", "preset") !== "lbt") return;
@@ -151,7 +183,7 @@ export function registerPowerLibraries() {
     const cast = message && game.modules.get(POWERS)?.api?.getCastContext?.(message);
     if (!cast?.itemUuid || cast.itemUuid !== region.getFlag("swade", "origin")) return;
     const item = foundry.utils.fromUuidSync(cast.itemUuid);
-    if (!fromFantasyLibrary(item) || powerKey(item) !== "lightdarkness") return;
+    if (!powerBook(item) || powerKey(item) !== "lightdarkness") return;
     const combat = game.modules.get("swade-better-combat")?.active;
     const key = cast.raises ? "illumination-pitch" : "illumination-dark";
     const darkness = combat && game.settings.settings.has(`swade-better-combat.${key}`)

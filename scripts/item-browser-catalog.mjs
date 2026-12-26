@@ -1,5 +1,5 @@
 import {boundedRead} from "./bestiary-catalog.mjs";
-import {isBasicSwadePack, visibleBrowserEffect} from "./compendium-sources.mjs";
+import {isBasicSwadePack, preferredBookRows, visibleBrowserEffect} from "./compendium-sources.mjs";
 import {browserIndexFields, EFFECT_TEMPLATE, itemFacets, typeMatches} from "./item-browser-data.mjs";
 import {PACK_ID} from "./skills.mjs";
 
@@ -60,7 +60,7 @@ export async function loadItemCatalog(kind, {world, conditions, active, onError}
     const facets = itemFacets(record, kind, context);
     const status = source === "conditions";
     const dragType = status ? null : kind === "effect" && record.type !== EFFECT_TEMPLATE ? "ActiveEffect" : "Item";
-    output.push({source, sourceName, name: record.name, img: record.img, uuid, origin, facets, status, dragType});
+    output.push({source, sourceName, type: record.type, name: record.name, img: record.img, uuid, origin, facets, status, dragType});
   };
   const collect = (record, uuid, source, name, output = rows) => {
     if (kind === "effect") effectRows(record, uuid, (effect, effectUuid, origin) => add(source, name, effect, effectUuid, origin, output));
@@ -144,5 +144,5 @@ export async function loadItemCatalog(kind, {world, conditions, active, onError}
     }));
     if (i + 4 < packs.length) await yieldToUI();
   }
-  return {rows, tiers};
+  return {rows: preferredBookRows(rows, kind), tiers};
 }

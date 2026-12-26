@@ -2,7 +2,7 @@ import {t as sbsI18n} from "./i18n.mjs";
 import {EFFECTS} from "./npc-data.mjs";
 import {MODULE_ID, normalizeName, skillData, slug} from "./skills.mjs";
 import {boundedRead} from "./bestiary-catalog.mjs";
-import {isBasicSwadePack} from "./compendium-sources.mjs";
+import {isBasicSwadePack, preferredBookRows} from "./compendium-sources.mjs";
 import {excludedSettingItems} from "./setting-availability.mjs";
 
 async function readPacks(packs, read) {
@@ -26,9 +26,9 @@ export async function itemChoices(type, {generate = false} = {}) {
   const categorized = ["edge", "weapon", "armor"].includes(type);
   const fields = categorized ? ["system.category"] : generate ? ["system.rank", "system.pp", "system.innate", "system.damage",
     "system.trapping", "system.swid", `flags.${EFFECTS}.tags`] : [];
-  const entry = (item, key, detail) => {
+  const entry = (item, key, detail, source) => {
     const label = categorized ? game.i18n.localize(item.system?.category?.trim() || sbsI18n("swade-better-setting.UI.Uncategorized_8d40d123b2")) : "";
-    return {key, name: item.name, img: item.img, detail, label, category: normalizeName(label), system: item.system, flags: item.flags};
+    return {key, source, name: item.name, img: item.img, detail, label, category: normalizeName(label), system: item.system, flags: item.flags};
   };
   const packs = game.packs.filter(pack => pack.visible && pack.documentName === "Item" && !isBasicSwadePack(pack)
     && (!pack.indexed || pack.index.some(entry => !entry.type || entry.type === type)));
@@ -39,11 +39,11 @@ export async function itemChoices(type, {generate = false} = {}) {
       console.warn(`${MODULE_ID} | Could not index ${pack.collection}`, error);
       index = pack.index;
     }
-    return index?.filter(item => item.type === type).map(item => entry(item, item.uuid ?? pack.getUuid(item._id), pack.title)) ?? [];
+    return index?.filter(item => item.type === type).map(item => entry(item, item.uuid ?? pack.getUuid(item._id), pack.title, pack.collection)) ?? [];
   });
   const world = game.items.filter(item => item.type === type && item.visible).map(item => entry(item, item.uuid, sbsI18n("swade-better-setting.UI.Worlditems_523a8ea0e5")));
   const excluded = generate || !game.user.isGM ? excludedSettingItems() : null;
-  return [...world, ...indexed].filter(row => !excluded?.has(row.key))
+  return [...world, ...preferredBookRows(indexed, type)].filter(row => !excluded?.has(row.key))
     .sort((a, b) => a.name.localeCompare(b.name) || a.detail.localeCompare(b.detail));
 }
 

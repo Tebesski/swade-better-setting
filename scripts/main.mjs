@@ -1,5 +1,10 @@
 import {t as sbsI18n} from "./i18n.mjs";
 import {MODULE_ID} from "./skills.mjs";
+import {isBasicSwadePack, preferBookGroups, preferredBookRows} from "./compendium-sources.mjs";
+import {usesTargetRows, shakeOffAction} from "./chat-target-data.mjs";
+import {moduleScriptBase} from "./module-imports.mjs";
+import * as damageDice from "./damage-dice.mjs";
+import {readPackIndexes} from "./bestiary-catalog.mjs";
 import {initializeLibrary, processPendingSkill, processPendingSkills} from "./library.mjs";
 import {initializeActionLibrary, libraryActions} from "./action-library.mjs";
 import {initializePowerLibraries, openPowerLibraries, registerPowerLibraries} from "./power-library.mjs";
@@ -29,7 +34,7 @@ import {installBruiseRecovery, recordBruise, trackedBruises, treatBruises} from 
 import {ROLE_PROFILES} from "./npc-data.mjs";
 import {registerNPCPresets} from "./npc-presets.mjs";
 import {fantasyCastingEntry, fantasyEvasion, fantasyGangUpRelief, fantasyItemActions, fantasyMissileParry, fantasyParry, fantasyPower, fantasyPowerModifiers, fantasyRangeRelief, fantasyTemplateAutomation, fantasyVision,
-  registerFantasyCompanion} from "./fantasy-companion.mjs";
+  bookPowerRaises, registerFantasyCompanion} from "./fantasy-companion.mjs";
 import {addonAPI, applyLibraryModifier, getGlobalModifiers, hasModifierDrag, openModifierLibrary, readModifierDrag,
   resolveCompendiumName, saveModifierToLibrary, writeModifierDrag} from "./modifier-library.mjs";
 
@@ -59,6 +64,8 @@ async function openCompendium() {
 }
 
 Hooks.once("init", () => {
+  game.modules.get(MODULE_ID).api = {isBasicSwadePack, preferBookGroups, preferredBookRows, readPackIndexes,
+    usesTargetRows, shakeOffAction, moduleScriptBase, damageDice};
   if (game.system.id === "swade") {
     registerPartyVaults();
     registerPartyShortcut();
@@ -120,10 +127,10 @@ Hooks.once("setup", () => {
   installBestiary();
   installNPCTools();
   game.modules.get(MODULE_ID).api = {openCompendium, openLibrary, openActorSkills, createSkill, openBestiary, openNPCBuilder, arcaneBackground,
-    renderActionCard,
+    renderActionCard, ...game.modules.get(MODULE_ID).api,
     openModifierLibrary, saveModifierToLibrary, getGlobalModifiers, applyLibraryModifier, resolveCompendiumName, libraryActions,
     hasModifierDrag, readModifierDrag, writeModifierDrag, encumbranceFromEffect, recordBruise, trackedBruises, treatBruises,
-    fantasyCastingEntry, fantasyEvasion, fantasyGangUpRelief, fantasyItemActions, fantasyMissileParry, fantasyParry, fantasyPower, fantasyPowerModifiers, fantasyRangeRelief, fantasyTemplateAutomation, fantasyVision,
+    bookPowerRaises, fantasyCastingEntry, fantasyEvasion, fantasyGangUpRelief, fantasyItemActions, fantasyMissileParry, fantasyParry, fantasyPower, fantasyPowerModifiers, fantasyRangeRelief, fantasyTemplateAutomation, fantasyVision,
     withAdvancedTargeting: (options, execute) => {
       const targeting = game.modules.get("swade-better-combat")?.api?.withAdvancedTargeting;
       return targeting ? targeting(options, execute) : execute();
