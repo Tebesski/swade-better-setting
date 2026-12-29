@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {STANDARD, aceAtLeast, advancementStrength, attackPressure, attackRating, combatEstimate, creatureRating, damageOutcomes, encounterThreat, formatCR, parseCR, parseDamage, recoveryOdds, referencePC, strike, traitAtLeast, volleyOdds, woundPenalty} from "../scripts/npc-math.mjs";
+import {STANDARD, aceAtLeast, advancementStrength, attackPressure, attackRating, combatEstimate, creatureRating, damageOutcomes, encounterThreat, formatCR, hitDamage, parseCR, parseDamage, recoveryOdds, referencePC, regenerationOutcomes, strike, traitAtLeast, volleyOdds, woundPenalty} from "../scripts/npc-math.mjs";
 import {BETTER_POWERS, addCastingEntry, compileCasting, syncSignatureCasting} from "../scripts/npc-casting.mjs";
 import {actorCombatProfile, actorTrait, damageBenchmarks, makePreset, managedTags, npcRank, npcSource, sizeStrength, withCombatContribution} from "../scripts/npc-data.mjs";
 import {setMagazineField} from "../scripts/npc-attack.mjs";
@@ -8,6 +8,43 @@ import {powerCandidates} from "../scripts/npc-powers.mjs";
 import {npcStartingGrants, startingDie} from "../scripts/npc-grants.mjs";
 
 const close = (value, expected) => assert.ok(Math.abs(value - expected) < 1e-9, `${value} != ${expected}`);
+
+test("typed defenses affect matching damage and immunity takes precedence", () => {
+  const attack = {...STANDARD.attacks[0], damage: {dice: [], flat: 6}, flags: ["damage-fire"]};
+  const fire = {op: "flag", source: "roll", flag: "damage-fi*"};
+  const rules = [{selector: "weakness", value: 6, predicate: fire}, {selector: "resistance", value: 2, predicate: fire}];
+  const result = (rules, flags) => hitDamage({...attack, flags}, {...STANDARD, damageDefenses: rules}, 0, false).normal;
+  assert.equal(result(rules, ["damage-fire"])[2], 1);
+  assert.equal(result(rules, ["damage-cold"])[1], 1);
+  assert.equal(result([...rules, {selector: "immunity", value: 0, predicate: fire}], ["damage-fire"])[0], 1);
+  const unlessSilver = {op: "not", child: {op: "flag", source: "item", flag: "silver"}};
+  assert.equal(result([{selector: "resistance", value: 4, predicate: unlessSilver}], ["silver"])[1], 1);
+  assert.equal(result([{selector: "resistance", value: 4, predicate: unlessSilver}], [])[0], 1);
+});
+
+test("the CR comparison exposes typed weaknesses and resistances to the same attack mix", () => {
+  const profile = referencePC(1);
+  const predicate = {op: "flag", source: "roll", flag: "damage-fire"};
+  const ordinary = creatureRating(profile).strength;
+  assert.ok(creatureRating({...profile, damageDefenses: [{selector: "weakness", value: 6, predicate}]}).strength < ordinary);
+  assert.ok(creatureRating({...profile, damageDefenses: [{selector: "resistance", value: 6, predicate}]}).strength > ordinary);
+  const unusual = {...predicate, flag: "silver"};
+  close(creatureRating({...profile, damageDefenses: [{selector: "immunity", value: 0, predicate: unusual}]}).strength, ordinary);
+});
+
+test("regeneration uses injured Vigor, can recover an Extra, and is suppressed by matching damage", () => {
+  const novice = referencePC(0);
+  const rule = {modifier: 0, whileIncapacitated: true, removeShaken: true, flags: ["damage-fire"], duration: 5, unit: "rounds"};
+  const extra = {...novice, wounds: 0, bennies: 0, vigor: {sides: 6}, regeneration: [rule]};
+  const recovered = regenerationOutcomes(extra, 1, true).filter(([wounds]) => wounds === 0);
+  close(recovered.reduce((sum, [, , mass]) => sum + mass, 0), .5);
+  assert.ok(recovered.every(([, shaken]) => !shaken));
+  assert.deepEqual(regenerationOutcomes({...extra, regeneration: [{...rule, whileIncapacitated: false}]}, 1, true), [[1, true, 1]]);
+  const opponent = flags => ({...novice, attacks: [{...novice.attacks[0], flags}]});
+  const plain = {...extra, regeneration: []};
+  assert.ok(combatEstimate(extra, {opponent: opponent([])}).turns > combatEstimate(plain, {opponent: opponent([])}).turns);
+  close(combatEstimate(extra, {opponent: opponent(["damage-fire"])}).turns, combatEstimate(plain, {opponent: opponent(["damage-fire"])}).turns);
+});
 
 test("combat profiles resolve referenced roll data once per modifier mode", t => {
   const {game, CONFIG, Roll} = globalThis;

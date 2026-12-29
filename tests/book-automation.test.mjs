@@ -4,6 +4,38 @@ import {preferBookGroups, preferredBookRows} from "../scripts/compendium-sources
 import {readPackIndexes} from "../scripts/bestiary-catalog.mjs";
 import {bookPowerDefaults} from "../scripts/power-library-data.mjs";
 import {powerBook, powerEffect, weaponDamageRules} from "../scripts/fantasy-companion-data.mjs";
+import {registerFantasyCompanion} from "../scripts/fantasy-companion.mjs";
+
+test("Smite applies power flags and cast trappings to its chosen weapon while active", t => {
+  const hooks = new Map();
+  const previous = {game: globalThis.game, Hooks: globalThis.Hooks};
+  t.after(() => Object.assign(globalThis, previous));
+  const spell = power("smite");
+  globalThis.Hooks = {on: (hook, listener) => hooks.set(hook, listener)};
+  globalThis.game = {modules: new Map([["swade-better-effects", {api: {getFlags: (item, _token, {powerTrappings}) => {
+    assert.equal(item, spell);
+    return ["holy", ...(powerTrappings ?? []).map(name => `trapping-${name}`)];
+  }}}]])};
+  registerFantasyCompanion();
+  const actor = {effects: []};
+  const weapon = {type: "weapon", id: "sword", actor};
+  const {data} = powerEffect(spell, {target: {items: new Map([[weapon.id, weapon]])}, subject: weapon.id});
+  const effect = {...data, active: true};
+  actor.effects.push(effect);
+  const apply = trappings => hooks.get("swadeBetterPowersPrepareAppliedEffect")(spell, {trappings: {power: trappings}}, data);
+  const flags = item => {
+    const result = [];
+    hooks.get("swadeBetterEffectsAutomaticFlags")(item, result);
+    return result;
+  };
+  apply(["light"]);
+  assert.deepEqual(flags(weapon), ["holy", "trapping-light"]);
+  assert.deepEqual(flags({...weapon, id: "axe"}), []);
+  apply(["fire"]);
+  assert.deepEqual(flags(weapon), ["holy", "trapping-fire"]);
+  effect.active = false;
+  assert.deepEqual(flags(weapon), []);
+});
 
 test("Sneak Attack replaces Assassin once, and Smite follows its selected weapon", () => {
   const actor = {itemTypes: {edge: [{name: "Assassin", system: {swid: "assassin"}},

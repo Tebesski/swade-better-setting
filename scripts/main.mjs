@@ -33,6 +33,8 @@ import {encumbranceFromEffect, installEncumbrance, registerEncumbranceSettings} 
 import {installBruiseRecovery, recordBruise, trackedBruises, treatBruises} from "./bumps-and-bruises.mjs";
 import {ROLE_PROFILES} from "./npc-data.mjs";
 import {registerNPCPresets} from "./npc-presets.mjs";
+import {breakingThingsAPI, installBreakingThings, registerBreakingThings} from "./breaking-things.mjs";
+import {locateCanvasPoint} from "./canvas-locate.mjs";
 import {fantasyCastingEntry, fantasyEvasion, fantasyGangUpRelief, fantasyItemActions, fantasyMissileParry, fantasyParry, fantasyPower, fantasyPowerModifiers, fantasyRangeRelief, fantasyTemplateAutomation, fantasyVision,
   bookPowerRaises, registerFantasyCompanion} from "./fantasy-companion.mjs";
 import {addonAPI, applyLibraryModifier, getGlobalModifiers, hasModifierDrag, openModifierLibrary, readModifierDrag,
@@ -65,7 +67,7 @@ async function openCompendium() {
 
 Hooks.once("init", () => {
   game.modules.get(MODULE_ID).api = {isBasicSwadePack, preferBookGroups, preferredBookRows, readPackIndexes,
-    usesTargetRows, shakeOffAction, moduleScriptBase, damageDice};
+    usesTargetRows, shakeOffAction, moduleScriptBase, damageDice, locateCanvasPoint, breakingThings: breakingThingsAPI};
   if (game.system.id === "swade") {
     registerPartyVaults();
     registerPartyShortcut();
@@ -73,6 +75,7 @@ Hooks.once("init", () => {
     registerPowerLibraries();
     registerPathsCompendium();
     registerRollLayoutSettings();
+    registerBreakingThings();
   }
   registerThemes();
   registerAdvancementSettings();
@@ -123,6 +126,7 @@ Hooks.once("setup", () => {
     installActorTokenDrops();
     installCharacterAdvancement();
     installArcaneBackgroundFields();
+    installBreakingThings();
   }
   installBestiary();
   installNPCTools();

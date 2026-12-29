@@ -1,4 +1,5 @@
 import {t as sbsI18n} from "./i18n.mjs";
+import {damageDefense, regenerationRule, regenerationSuppression} from "./npc-defenses.mjs";
 export const RANKS = [sbsI18n("swade-better-setting.UI.Novice_7df0f3202d"), sbsI18n("swade-better-setting.UI.Seasoned_dad61913b1"), sbsI18n("swade-better-setting.UI.Veteran_abcf0f136c"), sbsI18n("swade-better-setting.UI.Heroic_4d9a10c232"), sbsI18n("swade-better-setting.UI.Legendary_c80b041f5d")];
 export const ATTRIBUTES = ["agility", "smarts", "spirit", "strength", "vigor"];
 export const ROUNDS = 4;
@@ -129,13 +130,14 @@ export function attackTrait(attack, target, penalty) {
 export const attackTargetNumber = (attack, target) => attack.mode === "melee" ? target.parry : 4;
 
 export function hitDamage(attack, target, woundCap, soak) {
-  if (attack.undeadOnly && !target.undead || (target.heavyArmor && !attack.heavyWeapon) || (attack.tinyMelee && (target.scale >= -2 || target.toughness > 1))) {
+  const defense = target.damageDefenses?.length ? damageDefense(attack, target) : null;
+  if (defense?.immune || attack.undeadOnly && !target.undead || (target.heavyArmor && !attack.heavyWeapon) || (attack.tinyMelee && (target.scale >= -2 || target.toughness > 1))) {
     const miss = Float64Array.of(1, 0);
     return {normal: miss, raised: miss};
   }
   const toughness = target.toughness - bounded(attack.ap ?? 0, 0, Math.max(0, target.armor));
   const incoming = base => ({dice: [...base.dice, ...(target.damageModifier?.dice ?? [])],
-    flat: base.flat + (target.damageModifier?.flat ?? 0) - (attack.mode === "power" ? target.ward ?? 0 : 0)});
+    flat: base.flat + (target.damageModifier?.flat ?? 0) + (defense?.adjustment ?? 0) - (attack.mode === "power" ? target.ward ?? 0 : 0)});
   const damage = incoming(attack.damage);
   const raisedDamage = attack.raisedDamage ? incoming(attack.raisedDamage) :
     {...damage, dice: [...damage.dice, ...(attack.tinyMelee ? [] : attack.raiseDice ?? [6])]};
@@ -193,6 +195,21 @@ function soakOdds(profile, wounds, priorWounds) {
 
 export function recoveryOdds(profile, wounds = 0) {
   return traitAtLeast({...profile.spirit, modifier: (profile.spirit.modifier ?? 0) - woundPenalty(profile, wounds)}, 4);
+}
+
+export function regenerationOutcomes(profile, wounds, shaken, fatigue = 0) {
+  const rule = regenerationRule(profile, wounds, shaken);
+  if (!rule) return [[wounds, shaken, 1]];
+  const down = wounds > profile.wounds;
+  const vigor = profile.resistVigor ?? profile.vigor;
+  const die = {...vigor, modifier: (vigor.modifier ?? 0) + rule.modifier - woundPenalty(profile, Math.min(wounds, profile.wounds), fatigue)};
+  const success = traitAtLeast(die, 4), raise = traitAtLeast(die, 8);
+  const critical = down ? 0 : 1 / (die.sides * (die.wild || 1));
+  const current = Math.min(wounds, profile.wounds);
+  const stillShaken = shaken && !rule.removeShaken;
+  return [[wounds, shaken, Math.max(0, 1 - success - critical)],
+    [current + 1, true, critical], [Math.max(0, current - 1), stillShaken, success - raise],
+    [Math.max(0, current - 2), stillShaken, raise]].filter(([, , probability]) => probability > 0);
 }
 
 export const woundsFromHit = (bin, shaken, hardy) => bin === 1 && shaken && !hardy ? 1 : Math.max(0, bin - 1);
@@ -328,7 +345,8 @@ export function relevantAttacks(attacks, target) {
   for (const a of attacks) {
     if (!a.powerName) { options.set(a, a); continue; }
     const key = JSON.stringify([a.powerName, a.resource?.key, a.trait, a.damage, a.raiseDice, a.raisedDamage,
-      a.shots, Math.min(a.ap, target.armor), target.heavyArmor && a.heavyWeapon, a.area, a.rangedPower, a.undeadOnly]);
+      a.shots, Math.min(a.ap, target.armor), target.heavyArmor && a.heavyWeapon, a.area, a.rangedPower, a.undeadOnly,
+      target.damageDefenses?.length || target.regeneration?.length ? a.flags : undefined]);
     if (!options.has(key) || options.get(key).cost > a.cost) options.set(key, a);
   }
   return [...options.values()];
@@ -336,7 +354,7 @@ export function relevantAttacks(attacks, target) {
 
 // The benchmark opponent keeps attacking throughout the four exchanges. Its damage
 // transitions are independent of which power the NPC buys on its own turn.
-function benchmarkOutput(profile, opponent, woundCap, initialState, turnOptions, woundsOf, turnsAtWounds) {
+function benchmarkOutput(profile, opponent, woundCap, {start, turnOptions, woundsOf, nextRound}, turnsAtWounds) {
   const pools = [...new Map(profile.attacks.filter(a => a.resource).map(a => [a.resource.key, a.resource.capacity])).entries()];
   const poolIndex = new Map(pools.map(([key], i) => [key, i]));
   const maxCosts = pools.map(() => 0);
@@ -388,7 +406,7 @@ function benchmarkOutput(profile, opponent, woundCap, initialState, turnOptions,
   function continuation(rounds, ends, budget) {
     if (rounds === 1) return 0;
     let value = 0;
-    for (const [end, chance] of ends) value += chance * future(rounds - 1, end, budget);
+    for (const [end, chance] of ends) for (const [state, mass] of nextRound(end)) value += chance * mass * future(rounds - 1, state, budget);
     return value;
   }
   function bestAction(rounds, {state, first, ends}, budget) {
@@ -417,37 +435,55 @@ function benchmarkOutput(profile, opponent, woundCap, initialState, turnOptions,
     actionValues.set(key, best);
     return best;
   }
-  return future(ROUNDS, initialState, pools.map(([, capacity]) => capacity));
+  return future(ROUNDS, start, pools.map(([, capacity]) => capacity));
 }
 
 function exchangeModel(profile, opponent, woundCap, firstChance, maxBennies) {
-  const key = (wounds, bennies, shaken) => (wounds * (maxBennies + 1) + bennies) * 2 + Number(shaken);
-  const woundsOf = state => Math.floor(state / (2 * (maxBennies + 1)));
+  const regeneration = profile.regeneration?.length;
+  const canRevive = profile.regeneration?.some(rule => rule.whileIncapacitated);
+  const woundStates = profile.wounds + 1 + Number(!!canRevive);
+  const baseStride = woundStates * (maxBennies + 1) * 2;
+  const stride = baseStride * (regeneration ? ROUNDS + 2 : 1);
+  const key = (wounds, bennies, shaken, suppression = 0) => (wounds * (maxBennies + 1) + bennies) * 2 + Number(shaken) + suppression * baseStride;
+  const woundsOf = state => Math.floor((state % baseStride) / (2 * (maxBennies + 1)));
   const benniesOf = state => Math.floor(state / 2) % (maxBennies + 1);
+  const suppressionOf = state => Math.floor(state / baseStride);
+  const isDown = state => woundsOf(state) > profile.wounds;
+  const totalWeight = opponent.attacks.reduce((sum, attack) => sum + (attack.benchmarkWeight ?? 1), 0);
   const incoming = opponent.attacks.flatMap(attack => {
-    const weight = 1 / opponent.attacks.length;
-    if (!(attack.shots > 1)) return [{weight, hits: [strike(attack, profile, 0, woundCap, {soak: true}).outcomes]}];
+    const weight = (attack.benchmarkWeight ?? 1) / totalWeight;
+    const suppression = regenerationSuppression(profile, attack, ROUNDS + 1);
+    if (!(attack.shots > 1)) return [{weight, suppression, hits: [strike(attack, profile, 0, woundCap, {soak: true}).outcomes]}];
     const {normal, raised} = hitDamage(attack, profile, woundCap, true);
     return attackVolley(attack, profile, 0).map(({hits, raises, chance}) => ({
-      weight: weight * chance, hits: [...Array(hits).fill(normal), ...Array(raises).fill(raised)]
+      weight: weight * chance, suppression, hits: [...Array(hits).fill(normal), ...Array(raises).fill(raised)]
     }));
   });
   const soaks = new Map(), incomingStates = new Map();
-  function receive(state, outcomes, mass, next) {
+  function receive(state, outcomes, mass, next, suppression) {
+    if (isDown(state)) { mergeProbability(next, state, mass); return; }
     const shaken = Boolean(state % 2), wounds = woundsOf(state), bennies = benniesOf(state);
+    const pending = suppressionOf(state);
+    const store = (total, remaining, isShaken, chance) => {
+      if (!chance) return;
+      const block = Math.max(pending, isShaken ? suppression : 0);
+      if (total <= profile.wounds) mergeProbability(next, key(total, remaining, isShaken, block), chance);
+      else if (canRevive && !block) mergeProbability(next, key(profile.wounds + 1, remaining, true), chance);
+    };
     for (let bin = 0; bin < outcomes.length; bin++) {
       const chance = mass * outcomes[bin];
       if (!chance) continue;
+      if (!bin) { mergeProbability(next, state, chance); continue; }
       const suffered = woundsFromHit(bin, shaken, profile.hardy);
       if (!suffered || !bennies) {
-        if (wounds + suffered <= profile.wounds) mergeProbability(next, key(wounds + suffered, bennies, shaken || bin > 0), chance);
+        store(wounds + suffered, bennies, shaken || bin > 0, chance);
         continue;
       }
       const soakKey = suffered * (profile.wounds + 1) + wounds;
       if (!soaks.has(soakKey)) soaks.set(soakKey, soakOdds(profile, suffered, wounds));
       const odds = soaks.get(soakKey);
-      for (let soaked = Math.max(0, suffered + wounds - profile.wounds); soaked <= suffered; soaked++) {
-        mergeProbability(next, key(wounds + suffered - soaked, bennies - 1, soaked < suffered), chance * odds[soaked]);
+      for (let soaked = canRevive ? 0 : Math.max(0, suffered + wounds - profile.wounds); soaked <= suffered; soaked++) {
+        store(wounds + suffered - soaked, bennies - 1, soaked < suffered, chance * odds[soaked]);
       }
     }
   }
@@ -455,11 +491,11 @@ function exchangeModel(profile, opponent, woundCap, firstChance, maxBennies) {
     if (incomingStates.has(state)) return incomingStates.get(state);
     const hitStates = new Map();
     if (!incoming.length) hitStates.set(state, 1);
-    for (const {weight, hits} of incoming) {
+    for (const {weight, suppression, hits} of incoming) {
       let branch = new Map([[state, weight]]);
       for (const hit of hits) {
         const results = new Map();
-        for (const [prior, mass] of branch) receive(prior, hit, mass, results);
+        for (const [prior, mass] of branch) receive(prior, hit, mass, results, suppression);
         branch = results;
       }
       for (const [end, mass] of branch) mergeProbability(hitStates, end, mass);
@@ -478,6 +514,7 @@ function exchangeModel(profile, opponent, woundCap, firstChance, maxBennies) {
         ends: first ? receiveAttack(atTurn) : [[atTurn, 1]]});
     }
     function recover(atTurn, mass, first) {
+      if (isDown(atTurn)) { addTurn(atTurn, mass, first); return; }
       const shaken = atTurn % 2;
       const recovered = shaken ? mass * recoveryOdds(profile, woundsOf(atTurn)) : mass;
       addTurn(atTurn - shaken, recovered, first);
@@ -488,8 +525,20 @@ function exchangeModel(profile, opponent, woundCap, firstChance, maxBennies) {
     turnsByState.set(state, turns);
     return turns;
   }
-  const heal = (state, amount) => key(Math.max(0, woundsOf(state) - amount), benniesOf(state), !!(state % 2));
-  return {start: key(0, maxBennies, false), woundsOf, turnOptions, receiveAttack, heal};
+  const heal = (state, amount) => key(Math.max(0, woundsOf(state) - amount), benniesOf(state), !!(state % 2), suppressionOf(state));
+  const betweenRounds = new Map();
+  function nextRound(state) {
+    if (!regeneration) return [[state, 1]];
+    if (betweenRounds.has(state)) return betweenRounds.get(state);
+    const suppression = Math.max(0, suppressionOf(state) - 1);
+    const wounds = woundsOf(state), shaken = !!(state % 2), bennies = benniesOf(state);
+    const outcomes = suppression ? [[wounds, shaken, 1]] : regenerationOutcomes(profile, wounds, shaken);
+    const next = outcomes.flatMap(([after, shaken, mass]) => after <= profile.wounds || canRevive && !suppression
+      ? [[key(after, bennies, after > profile.wounds || shaken, suppression), mass]] : []);
+    betweenRounds.set(state, next);
+    return next;
+  }
+  return {start: key(0, maxBennies, false), woundsOf, isDown, stride, turnOptions, receiveAttack, heal, nextRound};
 }
 
 export function combatEstimate(profile, {woundCap = 0, opponent = STANDARD, firstChance = .5} = {}) {
@@ -508,12 +557,15 @@ export function combatEstimate(profile, {woundCap = 0, opponent = STANDARD, firs
         turns += weight;
         mergeProbability(turnsAtWounds, woundsOf(turn.state), weight);
       }
-      for (const [end, chance] of turn.ends) mergeProbability(next, end, weight * chance);
+      for (const [end, chance] of turn.ends) {
+        if (round === ROUNDS - 1) mergeProbability(next, end, weight * chance);
+        else for (const [state, mass] of model.nextRound(end)) mergeProbability(next, state, weight * chance * mass);
+      }
     }
     states = next;
   }
-  const survival = [...states.values()].reduce((total, probability) => total + probability, 0);
-  const output = benchmarkOutput(profile, opponent, woundCap, start, turnOptions, woundsOf, turnsAtWounds);
+  const survival = [...states].reduce((total, [state, probability]) => total + (model.isDown(state) ? 0 : probability), 0);
+  const output = benchmarkOutput(profile, opponent, woundCap, model, turnsAtWounds);
   const score = output + (profile.attacks.length ? .1 * turns : 0);
   return {score, turns, output, survival};
 }
@@ -653,7 +705,7 @@ function tacticalBenchmark(profile, opponent, cap, firstChance, maxBennies, mode
   const score = result => result.output + credit * result.turns;
   const phases = {start: 0, before: 1, act: 2, after: 3, last: 4};
   const endOfFight = {output: 0, turns: 0, survival: 1};
-  const stride = (profile.wounds + 1) * (maxBennies + 1) * 2;
+  const stride = model.stride;
   function solve(n, state, budget, effect, left, spent, phase) {
     if (!n) return endOfFight;
     left = effect === plain ? 0 : Math.min(n, left);
@@ -667,8 +719,14 @@ function tacticalBenchmark(profile, opponent, cap, firstChance, maxBennies, mode
     const next = (nextState, funds, active, time, used, stage) => {
       const end = stage === "end";
       const remaining = time - Number(end);
-      return solve(n - Number(end), nextState, funds, remaining > 0 ? active : plain,
-        Math.max(0, remaining), used, end ? "start" : stage);
+      const nextEffect = remaining > 0 ? active : plain;
+      if (!end) return solve(n, nextState, funds, nextEffect, Math.max(0, remaining), used, stage);
+      if (n === 1) return model.isDown(nextState) ? zero() : endOfFight;
+      const branches = zero();
+      for (const [state, probability] of model.nextRound(nextState)) {
+        add(branches, probability, solve(n - 1, state, funds, nextEffect, Math.max(0, remaining), used, "start"));
+      }
+      return branches;
     };
     if (phase === "start") {
       if (firstChance) add(best, firstChance, solve(n, state, budget, effect, left, spent, "act"));
@@ -687,6 +745,7 @@ function tacticalBenchmark(profile, opponent, cap, firstChance, maxBennies, mode
       const wounds = model.woundsOf(state);
       const penalty = woundPenalty(profile, wounds);
       const stage = phase === "act" ? "after" : "end";
+      if (model.isDown(state)) return next(state, budget, effect, left, spent, stage);
       const finish = (end, funds, active = effect, time = left, used = spent) => next(end, funds, active, time, used, stage);
       const recover = state % 2 ? recoveryOdds(profile, wounds) : 1;
       const ready = state - state % 2;
@@ -757,8 +816,16 @@ export function referencePC(rank) {
 }
 
 const referenceOpponents = [0, 2, 4].map(referencePC);
+// A fixed comparison mix exposes typed defenses to common damage without
+// claiming that every opponent has the specific tool to counter them.
+const elementalTypes = ["fire", "cold", "lightning", "acid", "poison"];
+const defenseOpponents = referenceOpponents.map(opponent => ({...opponent, attacks: [
+  ...opponent.attacks.map((attack, i) => ({...attack, flags: [i === 0 ? "damage-slashing" : "damage-piercing"], benchmarkWeight: i === 0 ? .5 : .25})),
+  ...elementalTypes.map(type => ({...opponent.attacks[1], flags: [`damage-${type}`], benchmarkWeight: .25 / elementalTypes.length}))
+]}));
 function combatBenchmark(profile, woundCap) {
-  const results = referenceOpponents.map(opponent => combatEstimate(profile, {woundCap, opponent}));
+  const opponents = profile.damageDefenses?.length || profile.regeneration?.some(rule => rule.flags.length) ? defenseOpponents : referenceOpponents;
+  const results = opponents.map(opponent => combatEstimate(profile, {woundCap, opponent}));
   const mean = key => results.reduce((sum, result) => sum + result[key], 0) / results.length;
   return {score: mean("score"), turns: mean("turns"), output: mean("output"), survival: mean("survival")};
 }

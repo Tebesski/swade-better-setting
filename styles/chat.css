@@ -100,7 +100,7 @@
 .sbs-attack-outcome[data-outcome="success"] { color: #185c3a; }
 .sbs-attack-outcome[data-outcome="raise"] { color: #326bab; }
 .sbs-chat-card.sbe-inline-damage-card.sbs-has-target-rows .damage-rolls { display: none; }
-.sbs-chat-card.sbe-inline-damage-card.sbs-has-target-rows button.calculate-wounds { display: none; }
+.sbs-chat-card.sbe-inline-damage-card:has(.sbe-target-controls [data-action="target-damage"]) button.calculate-wounds { display: none; }
 .sbe-target-damage-result { font-weight: 700; }
 .sbp-has-cast-options :is([data-sbt-cast-options], .sbp-effect-controls) { display: none !important; }
 .sbs-chat-card :is(.sbp-cast-options-button, [data-sbt-cast-options]) { display: block; width: 100%; flex: 0 0 100%; margin: 6px 0; }

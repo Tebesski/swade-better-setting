@@ -17,6 +17,7 @@ import {MOVEMENT_MODES, archetypeLibrary, movementValues, namedMovement, removeM
 import {MovementTable} from "./npc-movement.mjs";
 import {chooseLoadout, limitAncestryDie, spendAttributeSteps, variantRoll} from "./npc-forge-options.mjs";
 import {startingDie} from "./npc-grants.mjs";
+import {builderDefense, defenseChoices, editDefense} from "./npc-defense-editor.mjs";
 
 const {ApplicationV2, HandlebarsApplicationMixin, DialogV2} = foundry.applications.api;
 const MODES = {get melee() { return sbsI18n("swade-better-setting.UI.Melee_2e24eb8ac3"); }, get ranged() { return sbsI18n("swade-better-setting.UI.Ranged_3f0b51a249"); }, get power() { return sbsI18n("swade-better-setting.UI.Damagingpower_be19d8bdd1"); }, get none() { return sbsI18n("swade-better-setting.UI.None_dc937b5989"); }};
@@ -82,6 +83,7 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       },
       addFeature: function () { return (this.featureType === "effect" ? this.pickEffect() : this.pickFeature(this.featureType)).catch(report); },
       addNewFeature: function () { return this.addNewFeature().catch(report); },
+      editDefense: function (_event, target) { return this.editDefense(target.dataset.kind, target.dataset.key).catch(report); },
       openFeature: function (_event, target) { return this.openFeature(target.dataset.key).catch(report); },
       addWeapon: function () { return this.pickFeature("weapon").catch(report); },
       addAttack: function () { return this.addAttack().catch(report); },
@@ -607,6 +609,17 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
       }),
       skills: [...this.skills.values()].map(row => ({...row, ...row.data.system.die, attribute: row.data.system.attribute})).sort((a, b) => a.name.localeCompare(b.name)),
       features: this.features.filter(item => !["power", "weapon"].includes(item.type)).map(item => ({...item, typeLabel: FEATURE_TYPES[item.type]})),
+      canEditDefenses: !!game.modules.get(EFFECTS)?.api?.defensePredicate,
+      defenseChoices: defenseChoices(),
+      effectFeatures: draft.effects.filter(effect => !builderDefense(effect)),
+      defenseEffects: draft.effects.filter(builderDefense).map(effect => {
+        const {patterns, amount, kind} = builderDefense(effect);
+        const value = effect.system.changes[0].value;
+        const bonus = number => number > 0 ? `+${number}` : String(number);
+        const detail = kind === "regeneration" ? `Vigor ${bonus(value.modifier)}`
+          : [kind === "weakness" ? bonus(amount) : kind === "resistance" ? `−${amount}` : "", patterns].filter(Boolean).join(" · ");
+        return {...effect, kind, detail};
+      }),
       art: this.token.prototypeToken.texture?.src || actor.prototypeToken.texture.src || actor.img,
       power: draft.mode === "power", ranged: draft.mode === "ranged", hasAttack: draft.mode !== "none",
       castingEntries, castingRules: CASTING_RULES, hasBetterPowers, entryChoices, attackRows, signatureDetails,
@@ -1055,6 +1068,19 @@ class NPCBuilder extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   addNewFeature() { return this.editFeature(this.featureType); }
+
+  async editDefense(kind, id) {
+    const original = id && this.draft.effects.find(effect => effect._id === id);
+    const effect = await editDefense(kind, original);
+    if (!effect || !this.rendered) return;
+    if (!original) this.draft.effects.push(effect);
+    else {
+      const index = this.draft.effects.indexOf(original);
+      if (index < 0) return;
+      this.draft.effects[index] = effect;
+    }
+    return this.renderDraft();
+  }
 
   openFeature(id) {
     const item = this.features.find(feature => feature._id === id);

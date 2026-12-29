@@ -62,7 +62,12 @@ function activeEffect(key, data) {
     system: {changes, conditionalEffect: conditions.some(({predicate}) => predicate.op !== "all" || predicate.children.length)}};
 }
 
+function dealObjectDamage() {
+  return game.modules.get("swade-better-setting")?.api?.breakingThings?.openDamageDialog();
+}
+
 const macroData = {
+  "deal-object-damage": ["Deal Object Damage", "sword", dealObjectDamage],
   "restore-condition": ["Restore Wounds or Fatigue", "heal", restoreCondition],
   "restore-pp": ["Restore Power Points", "lightning", restorePowerPoints],
   "clear-poisons": ["Clear Catalog Poisons", "poison", clearCatalogPoisons],

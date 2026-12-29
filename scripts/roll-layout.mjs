@@ -33,15 +33,18 @@ function prepareTargetTooltip({currentTarget: section}) {
   } else delete section.dataset.tooltipHtml;
 }
 
-function rollTargets(root) {
+function rollTargets(app, root) {
   const buttons = [...root.querySelectorAll(".form-footer button[type=submit]")];
   if (!buttons.length) return;
-  const targets = [...(game.user.targets ?? [])];
+  const context = app.ctx?.roll?.options?.["swade-better-effects"];
+  const bound = context?.inlineDamage && context.targetUuids?.length;
+  const targets = bound ? context.targetUuids.map(uuid => foundry.utils.fromUuidSync(uuid)).filter(Boolean)
+    : [...(game.user.targets ?? [])];
   const selected = canvas?.ready ? canvas.tokens.controlled : [];
-  const tokens = (targets.length ? targets : selected).filter(token => token.visible !== false && token.isVisible !== false
-    && (!token.document.hidden || game.user.isGM));
+  const tokens = (bound || targets.length ? targets : selected).filter(token => token.visible !== false && token.isVisible !== false)
+    .map(token => token.document ?? token).filter(token => !token.hidden || game.user.isGM);
   const status = tokens.length ? targets.length ? "TARGETS" : "SELECTED" : "NO TARGET";
-  const summary = JSON.stringify([status, ...tokens.map(token => [token.name, token.document.texture.src])]);
+  const summary = JSON.stringify([status, ...tokens.map(token => [token.name, token.texture.src])]);
   for (const button of buttons) {
     let section = button.querySelector(".sbs-roll-targets");
     if (!section) {
@@ -64,7 +67,7 @@ function rollTargets(root) {
       const entry = root.ownerDocument.createElement("span");
       entry.className = "sbs-roll-target";
       const image = root.ownerDocument.createElement("img");
-      image.src = token.document.texture.src;
+      image.src = token.texture.src;
       image.alt = "";
       const name = root.ownerDocument.createElement("span");
       name.textContent = token.name;
@@ -117,7 +120,7 @@ export function installRollLayout() {
     };
     containBody();
     dialogs.add(app);
-    rollTargets(root);
+    rollTargets(app, root);
     const list = root.querySelector("ul.modifiers");
     list?.classList.add("sbs-scroll-modifiers");
     const binding = {frame: null, rows: new Set(), height: 0};
@@ -182,7 +185,7 @@ export function installRollLayout() {
     // Multi-target selection emits one hook per token. Rebuild badges once per frame.
     targetFrame = requestAnimationFrame(() => {
       targetFrame = null;
-      for (const app of dialogs) if (app.rendered) rollTargets(app.element);
+      for (const app of dialogs) if (app.rendered) rollTargets(app, app.element);
     });
   };
   Hooks.on("targetToken", user => { if (user === game.user) refresh(); });

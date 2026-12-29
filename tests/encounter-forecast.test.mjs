@@ -10,6 +10,14 @@ const extra = {...novice, spirit: {sides: 6}, vigor: {sides: 6}, wounds: 0, benn
   attacks: [{...novice.attacks[0], trait: {sides: 6}}]};
 const one = profile => [{profile}];
 
+test("the forecast can regain an incapacitated regenerator, but suppression takes it out", () => {
+  const regeneration = [{modifier: 8, whileIncapacitated: true, removeShaken: true, flags: ["damage-fire"], duration: 3, unit: "rounds"}];
+  const regenerator = {...extra, regeneration};
+  const run = suppression => forecastEncounter([[{profile: regenerator, wounds: 1, shaken: true, suppression}], one(extra)], 0, {trials: 128});
+  assert.ok(run(0).wins > 0);
+  assert.equal(run(3).wins, 0);
+});
+
 test("the encounter worker shares work and retries a failed roster", async t => {
   const workers = [];
   const original = globalThis.Worker;

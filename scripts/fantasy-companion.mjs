@@ -1,6 +1,6 @@
 import {t} from "./i18n.mjs";
 import {COMPANION, EFFECTS, FANTASY, SETTING, addModifier, additionalRecipientCosts, armorInterference,
-  companionItem, doubleShotUses, fantasyEffect, findRule, hours, itemKey, libraryEffectKeys, powerBook, powerEffect, powerKeys, powerOptions, shieldSize, slug, weaponDamageRules} from "./fantasy-companion-data.mjs";
+  companionItem, doubleShotUses, fantasyEffect, findRule, hours, itemKey, libraryEffectKeys, powerBook, powerEffect, powerKeys, powerOptions, shieldSize, slug, smiteWeaponFlags, weaponDamageRules} from "./fantasy-companion-data.mjs";
 import {bookPowerDefaults, POWERS} from "./power-library-data.mjs";
 
 const text = (key, data) => t(`${SETTING}.Fantasy.${key}`, data);
@@ -438,6 +438,15 @@ export function registerFantasyCompanion() {
     scope: "world", config: true, type: Boolean, default: true});
   Hooks.on("swadePreRollSkill", rollModifiers);
   Hooks.on("swadePreRollAttribute", rollModifiers);
+  Hooks.on("swadeBetterPowersPrepareAppliedEffect", (item, cast, effect) => {
+    const smite = effect.flags?.[SETTING]?.[FANTASY];
+    if (smite?.key !== "smite" || !smite.subject) return;
+    const effects = game.modules.get(EFFECTS)?.api;
+    smite.weaponFlags = effects?.getFlags(item, undefined, {powerTrappings: cast.trappings?.power}) ?? [];
+  });
+  Hooks.on("swadeBetterEffectsAutomaticFlags", (item, flags) => {
+    if (item.type === "weapon") flags.push(...smiteWeaponFlags(item));
+  });
   Hooks.on("swadeBetterEffectsRollContext", (context, actor, item) => {
     if (context.rollType === "damage" && item?.type === "weapon") weaponDamageRules(context, actor, item, enabled());
   });

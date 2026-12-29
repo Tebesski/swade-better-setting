@@ -95,6 +95,24 @@
 
   </details>
 
+  {{#if canEditDefenses}}
+    <details data-section="damage-defenses" {{#if defenseEffects}}open{{/if}}>
+      <summary>{{localize "swade-better-setting.NPCDefenses.Title"}}</summary>
+      <div class="sbs-npc-library-bar">
+        {{#each defenseChoices}}<button type="button" data-action="editDefense" data-kind="{{kind}}"><i class="fa-solid fa-plus" inert></i> {{label}}</button>{{/each}}
+      </div>
+      <ul class="sbs-npc-features unmarked-list">
+        {{#each defenseEffects}}
+          <li>
+            <button type="button" class="sbs-npc-feature-link" data-action="editDefense" data-kind="{{kind}}" data-key="{{_id}}"><img src="{{img}}" alt=""><span>{{name}}</span></button>
+            <small>{{detail}}</small>
+            <button type="button" class="icon fa-solid fa-xmark" data-action="removeEffect" data-key="{{_id}}" aria-label="{{localize "Delete"}} {{name}}"></button>
+          </li>
+        {{/each}}
+      </ul>
+    </details>
+  {{/if}}
+
   <details data-section="movement">
     <summary>{{localize "swade-better-setting.UI.Movement_49ba63e89a"}}</summary>
     <div class="sbs-npc-fields sbs-npc-move-fields">
@@ -166,7 +184,7 @@
           <button type="button" class="icon fa-solid fa-xmark" data-action="removeFeature" data-key="{{_id}}" aria-label="Remove {{name}}"></button>
         </li>
       {{/each}}
-      {{#each draft.effects}}
+      {{#each effectFeatures}}
         <li>
           <button type="button" class="sbs-npc-feature-link" data-action="openFeature" data-key="{{_id}}"><img src="{{img}}" alt=""><span>{{name}}</span></button><small>{{localize "swade-better-setting.UI.Effect_2252d5cf93"}}</small>
           <button type="button" class="icon fa-solid fa-xmark" data-action="removeEffect" data-key="{{_id}}" aria-label="Remove {{name}}"></button>

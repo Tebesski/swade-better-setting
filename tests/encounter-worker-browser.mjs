@@ -6,7 +6,7 @@ import {chromium} from "playwright";
 
 const assets = new Map();
 for (const file of ["scripts/encounter-job.mjs", "scripts/encounter-worker.mjs", "scripts/encounter-forecast.mjs",
-  "scripts/npc-math.mjs", "scripts/i18n.mjs", "lang/en.json"]) {
+  "scripts/npc-math.mjs", "scripts/npc-defenses.mjs", "scripts/i18n.mjs", "lang/en.json"]) {
   assets.set(`/${file}`, await readFile(new URL(`../${file}`, import.meta.url)));
 }
 const app = createServer((_request, response) => response.writeHead(200, {"Content-Type": "text/html"}).end("<!doctype html>"));
@@ -28,9 +28,11 @@ try {
     const {requestEncounterForecast} = await import(`${origin}/scripts/encounter-job.mjs`);
     const {referencePC} = await import(`${origin}/scripts/npc-math.mjs`);
     const combatant = {profile: referencePC(0)};
-    return requestEncounterForecast({}, [[combatant], [combatant]], 4);
+    const immune = {profile: {...combatant.profile, damageDefenses: [{selector: "immunity", value: 0}]}};
+    return requestEncounterForecast({}, [[immune], [combatant]], 4);
   }, `http://127.0.0.1:${cdn.address().port}`);
   assert.equal(forecast?.trials, 2048);
+  assert.ok(forecast.wins > 2000);
   console.log("PASS encounter forecast with scripts served from a separate origin");
 } finally {
   await browser?.close();

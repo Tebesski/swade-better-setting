@@ -27,6 +27,14 @@ export const findRule = (actor, type, key) => actor?.itemTypes?.[type]?.find(ite
 export const activeFantasyEffects = actor => Array.from(actor?.effects ?? []).filter(effect =>
   effect.active && effect.flags?.[SETTING]?.[FANTASY]?.key);
 
+export function smiteWeaponFlags(item) {
+  if (item?.type !== "weapon") return [];
+  return activeFantasyEffects(item.actor).flatMap(effect => {
+    const rule = effect.flags[SETTING][FANTASY];
+    return rule.key === "smite" && rule.subject === item.id ? rule.weaponFlags ?? [] : [];
+  });
+}
+
 export function fantasyEffect(item, key, {duration, changes = [], tags = [], ...rule} = {}) {
   return {name: item.name, img: item.img, type: "base", duration, transfer: false, disabled: false,
     system: {changes, removeEffect: true}, flags: {[SETTING]: {[FANTASY]: {key, ...rule}}, [EFFECTS]: {tags}}};

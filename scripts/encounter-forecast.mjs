@@ -1,4 +1,5 @@
-import {relevantAttacks, attackRating, attackVolley, applyTactic, hitChances, hitDamage, resistance, spellChances, tacticalOptions, traitAtLeast, attackPressure, woundPenalty, woundsFromHit} from "./npc-math.mjs";
+import {relevantAttacks, attackRating, attackVolley, applyTactic, hitChances, hitDamage, regenerationOutcomes, resistance, spellChances, tacticalOptions, traitAtLeast, attackPressure, woundPenalty, woundsFromHit} from "./npc-math.mjs";
+import {regenerationRule, regenerationSuppression} from "./npc-defenses.mjs";
 
 // All randomness is local to the forecast. An unchanged roster gives a stable estimate.
 const TRIALS = 2048;
@@ -64,7 +65,10 @@ function sampleBin(odds, random) {
   return odds.length - 1;
 }
 
-function takeHit(target, distribution, random) {
+const isDown = target => target.wounds > target.profile.wounds;
+const isOut = target => isDown(target) && (target.suppression > 0 || !regenerationRule(target.profile, target.wounds, target.shaken));
+
+function takeHit(target, distribution, random, suppression) {
   const bin = sampleBin(distribution, random);
   if (!bin) return;
   let wounds = woundsFromHit(bin, target.shaken, target.profile.hardy);
@@ -80,11 +84,14 @@ function takeHit(target, distribution, random) {
     target.shaken = wounds > 0;
   }
   target.wounds += wounds;
+  if (target.shaken) target.suppression = Math.max(target.suppression, suppression);
+  if (isDown(target)) target.wounds = target.profile.wounds + 1;
 }
 
 function attackChoices(profile, target, cap) {
   const options = relevantAttacks(profile.attacks, target).flatMap(attack => attack.shots > 1 && attack.mode !== "power" ? [attack, {...attack, shots: 1}] : [attack]);
   const damage = new Map();
+  const suppression = new Map(options.map(attack => [attack, regenerationSuppression(target, attack, ROUND_LIMIT + 1)]));
   const byPenalty = new Map();
   return penalty => {
     if (byPenalty.has(penalty)) return byPenalty.get(penalty);
@@ -100,7 +107,7 @@ function attackChoices(profile, target, cap) {
         volleys = attackVolley(attack, target, -penalty);
         volleyMass = volleys.map(v => v.chance);
       }
-      choices.push({pressure, resource: attack.resource, normal, raised, chance, volleys, volleyMass});
+      choices.push({pressure, resource: attack.resource, normal, raised, chance, volleys, volleyMass, suppression: suppression.get(attack)});
     }
     choices.sort((a, b) => b.pressure - a.pressure || (a.resource?.cost ?? 0) - (b.resource?.cost ?? 0));
     byPenalty.set(penalty, choices);
@@ -123,7 +130,7 @@ function attackTarget(attacker, target, choice, random) {
     else if (draw < chance.hit) hits = 1;
   }
   for (let i = 0; i < hits + raises && target.wounds <= target.profile.wounds; i++) {
-    takeHit(target, i < hits ? choice.normal : choice.raised, random);
+    takeHit(target, i < hits ? choice.normal : choice.raised, random, choice.suppression);
   }
 }
 
@@ -137,7 +144,7 @@ export function forecastEncounter(sides, cap = 0, {trials = TRIALS, seed = 32003
       .map(({resource}) => [resource.key, resource.capacity]));
     return {id: profiles.get(signature), side, group: entry.group, groupLeader: entry.groupLeader, initiative: entry.initiative,
       profile: entry.profile, original: entry.profile, tactics: tacticalOptions(entry.profile).map((p, optionIndex) => ({...p, optionIndex})), wounds: entry.wounds ?? 0,
-      shaken: !!entry.shaken, fatigue: entry.fatigue ?? 0, bennies: entry.bennies ?? entry.profile.bennies,
+      shaken: !!entry.shaken, suppression: entry.suppression ?? 0, fatigue: entry.fatigue ?? 0, bennies: entry.bennies ?? entry.profile.bennies,
       pools: {...pools, ...entry.pools}};
   }));
   const grouped = units.some(unit => unit.group != null);
@@ -240,13 +247,15 @@ export function forecastEncounter(sides, cap = 0, {trials = TRIALS, seed = 32003
   const fields = new Map();
   function endTurn(unit, opponents) {
     if (unit.field) {
-      const index = opponents.findIndex(t => t.profile.attacks.some(a => a.mode === "melee"));
+      const index = opponents.findIndex(t => !isDown(t) && t.profile.attacks.some(a => a.mode === "melee"));
       if (index >= 0) {
         const target = opponents[index];
         const key = unit.id + "/" + target.id + "/" + unit.field.optionIndex;
-        if (!fields.has(key)) fields.set(key, hitDamage(unit.field.attack, target.profile, cap, true).normal);
-        takeHit(target, fields.get(key), random);
-        if (target.wounds > target.profile.wounds) opponents.splice(index, 1);
+        if (!fields.has(key)) fields.set(key, {odds: hitDamage(unit.field.attack, target.profile, cap, true).normal,
+          suppression: regenerationSuppression(target.profile, unit.field.attack, ROUND_LIMIT + 1)});
+        const {odds, suppression} = fields.get(key);
+        takeHit(target, odds, random, suppression);
+        if (isOut(target)) opponents.splice(index, 1);
       }
     }
     if (unit.remaining && !--unit.remaining) {
@@ -266,12 +275,24 @@ export function forecastEncounter(sides, cap = 0, {trials = TRIALS, seed = 32003
   function fight() {
     const roster = units.map(unit => ({...unit, initialId: unit.id, pools: {...unit.pools}}));
     shuffle(roster, random); // Pick initial focus independently of tracker display order.
-    const alive = sides.map((_, side) => roster.filter(unit => unit.side === side && unit.wounds <= unit.profile.wounds));
+    const alive = sides.map((_, side) => roster.filter(unit => unit.side === side && !isOut(unit)));
     for (let round = 0; round < ROUND_LIMIT && alive[0].length && alive[1].length; round++) {
-      const order = roundOrder(alive, grouped, usesCards, random);
       let canContinue = false;
+      for (const team of alive) for (let i = team.length - 1; i >= 0; i--) {
+        const unit = team[i];
+        if (!unit.profile.regeneration?.length) continue;
+        if (round > 0 && unit.suppression) unit.suppression--;
+        if (!unit.suppression && regenerationRule(unit.profile, unit.wounds, unit.shaken)) {
+          const outcomes = regenerationOutcomes(unit.profile, unit.wounds, unit.shaken, unit.fatigue);
+          [unit.wounds, unit.shaken] = outcomes[sampleBin(outcomes.map(outcome => outcome[2]), random)];
+          canContinue = true;
+          if (isOut(unit)) team.splice(i, 1);
+        }
+      }
+      if (!alive[0].length || !alive[1].length) break;
+      const order = roundOrder(alive, grouped, usesCards, random);
       for (const unit of order) {
-        if (unit.wounds > unit.profile.wounds) continue;
+        if (isDown(unit)) continue;
         const opponents = alive[1 - unit.side];
         let malus = woundPenalty(unit.profile, unit.wounds, unit.fatigue);
         let able = true;
@@ -288,13 +309,14 @@ export function forecastEncounter(sides, cap = 0, {trials = TRIALS, seed = 32003
         if (unit.control?.kind === "blind") malus += unit.control.penalty;
         if (!able || unit.field || unit.control) canContinue = true;
         if (able) for (const [index, target] of opponents.entries()) {
+          if (isDown(target)) continue;
           const choice = choices(unit, target, malus).find(({resource}) => affordable(unit, resource));
           const plan = setup(unit, target, malus, alive[unit.side], choice);
           if (!choice && !plan) continue;
           canContinue = true;
           if (plan) cast(unit, target, plan);
           else attackTarget(unit, target, choice, random);
-          if (target.wounds > target.profile.wounds) opponents.splice(index, 1);
+          if (isOut(target)) opponents.splice(index, 1);
           break;
         }
         if (unit.control || unit.remaining) endTurn(unit, opponents);

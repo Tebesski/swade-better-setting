@@ -6,6 +6,7 @@ import {tokenFootprint} from "./npc-size.mjs";
 import {strengthShortfall} from "./minimum-strength.mjs";
 import {POWER_RULES, powerVariants} from "./npc-power-rules.mjs";
 import {rankRequirement} from "./advancement-rules.mjs";
+import {DEFENSE_TYPES, supportsDefensePredicate} from "./npc-defenses.mjs";
 
 export const EFFECTS = "swade-better-effects";
 export const NPC_FLAG = `flags.${MODULE_ID}.npc`;
@@ -223,17 +224,27 @@ export function actorCombatProfile(actor) {
   };
   const items = [...actor.itemTypes.weapon.filter(item => item.isReadied), ...actor.itemTypes.power];
   const effectsAPI = game.modules.get(EFFECTS)?.api;
+  const actorFlags = effectsAPI?.getFlags?.(actor) ?? [];
+  const itemFlags = item => {
+    const flags = effectsAPI?.getFlags?.(item) ?? [];
+    return {...(flags.length && {flags}), ...(actorFlags.length && {attackerFlags: actorFlags})};
+  };
   const powersAPI = game.modules.get(BETTER_POWERS)?.api;
   const frenzy = edgeIds.has("frenzy") || edgeIds.has("improved-frenzy");
   const tacticalEdges = edges.filter(edge => outsideBenchmark.has(edge.system.swid)).map(edge => edge.name);
   if (tacticalEdges.length) warnings.push(sbsI18n("swade-better-setting.CR.TacticalEdges", {names: tacticalEdges.join(", ")}));
-  const actorRules = effectsAPI?.collectRules?.(actor)?.length ?? 0;
-  if (actorRules) warnings.push(sbsI18n("swade-better-setting.UI.BetterEffectsrollrulesareoutside_e6f8be7273"));
+  const rules = effectsAPI?.collectRules?.(actor, undefined, actorFlags) ?? [];
+  const damageDefenses = rules.filter(rule => DEFENSE_TYPES[rule.selector] === rule.type && Number.isFinite(Number(rule.value)) && Number(rule.value) >= 0);
+  const supportedDefenses = damageDefenses.filter(rule => supportsDefensePredicate(rule.predicate));
+  if (supportedDefenses.length < damageDefenses.length) warnings.push(sbsI18n("swade-better-setting.NPCDefenses.Review"));
+  if (rules.length > damageDefenses.length) warnings.push(sbsI18n("swade-better-setting.UI.BetterEffectsrollrulesareoutside_e6f8be7273"));
+  const regeneration = actor.type === "npc" ? effectsAPI?.regenerationRules?.(actor) ?? [] : [];
   const special = [...actor.itemTypes.ability ?? [], ...actor.itemTypes.action ?? []];
   if (special.length) warnings.push(`Review special abilities and actions for effects outside the benchmark (${special.map(item => item.name).join(", ")}).`);
   for (const item of items) {
     const system = item.system;
     const trait = system.actions?.trait ?? "";
+    const tags = itemFlags(item);
     if (item.type === "power") {
       const modifiers = powersAPI?.getModifiers?.(item);
       const {plans, id, book, method, review, limited} = powerVariants(item, {modifiers, edges: edgeIds});
@@ -250,7 +261,7 @@ export function actorCombatProfile(actor) {
       const notes = new Set(review);
       if (limited) notes.add(sbsI18n("swade-better-setting.CR.PowerLimit"));
       if (Object.keys(system.actions?.additional ?? {}).length) notes.add(sbsI18n("swade-better-setting.CR.OtherActions"));
-      if (effectsAPI?.collectRules?.(actor, item)?.length > actorRules) notes.add("Better Effects");
+      if (effectsAPI?.collectRules?.(actor, item, actorFlags)?.length > rules.length) notes.add("Better Effects");
       const damageMods = [system.actions?.dmgMod, ...activeValues(global.damage)];
       const ap = sumFlat(activeValues(global.ap));
       const seen = new Set();
@@ -270,7 +281,7 @@ export function actorCombatProfile(actor) {
           if (!parsed || !parsed.dice.length && !parsed.flat) { notes.add(plan.damage); continue; }
           const extra = plan.raise != null ? parseDamage(plan.raise) : null;
           const raiseDice = extra?.dice ?? Array.from({length: bounded(system.bonusDamageDice ?? 1, 0, 12)}, () => bounded(system.bonusDamageDie || 6, 2, 100));
-          const attack = {...base, mode: "power", damage: addDamageMods(parsed, damageMods, name), ap: plan.ap + ap,
+          const attack = {...base, ...tags, mode: "power", damage: addDamageMods(parsed, damageMods, name), ap: plan.ap + ap,
             scale, shots, area, raiseDice, rangedPower: id === "bolt", heavyWeapon, undeadOnly: method === "undead"};
           if (plan.raisedFormula) {
             const raised = damageFor(plan.raisedFormula, true);
@@ -299,7 +310,7 @@ export function actorCombatProfile(actor) {
     const rangedShots = mode === "ranged" ? bounded(Math.trunc(Number(system.rof)) || 1, 1, 6) : 1;
     const fightingPool = frenzy && melee && resolveTrait(trait)?.swid === "fighting";
     if (Object.keys(system.actions?.additional ?? {}).length) warnings.push(`${item.name} has additional actions outside the benchmark.`);
-    if (effectsAPI?.collectRules?.(actor, item)?.length > actorRules) warnings.push(`${item.name} has Better Effects roll rules outside the benchmark.`);
+    if (effectsAPI?.collectRules?.(actor, item, actorFlags)?.length > rules.length) warnings.push(`${item.name} has Better Effects roll rules outside the benchmark.`);
     const mods = [...activeValues(item.traitModifiers), ...activeValues(melee ? global.attackMelee : global.attackRanged)];
     let damage = system.damage;
     const shortfall = item.type === "weapon" && strengthShortfall(sys.attributes.strength, system.minStr);
@@ -321,7 +332,7 @@ export function actorCombatProfile(actor) {
     const ap = (Number(system.ap) || 0) + sumFlat(activeValues(global.ap));
     addAttack({name: item.name, mode, traitName: trait, damage, ap, traitMods: mods,
       damageMods: [system.actions?.dmgMod, ...activeValues(global.damage)], raiseDice,
-      options: {shots: fightingPool ? 2 : rangedShots, recoil: rangedShots > 1 && !edgeIds.has("rock-and-roll"),
+      options: {...tags, shots: fightingPool ? 2 : rangedShots, recoil: rangedShots > 1 && !edgeIds.has("rock-and-roll"),
         heavyWeapon: !!system.isHeavyWeapon}});
   }
   // Readying a ranged weapon must not take away a trained fighter's
@@ -330,7 +341,7 @@ export function actorCombatProfile(actor) {
   if (fighting ? !attacks.some(attack => attack.mode === "melee") : actor.type === "character" && !attacks.some(attack => !attack.resource)) {
     addAttack({name: sbsI18n("swade-better-setting.UI.Unarmed_de8d2be353"), mode: "melee", traitName: fighting?.name ?? sbsI18n("swade-better-setting.UI.Fighting_21e2e5c54b"), damage: "@str", ap: sumFlat(activeValues(global.ap)),
       traitMods: [...activeValues(global.attack), ...activeValues(global.attackMelee)], damageMods: activeValues(global.damage),
-      options: {shots: frenzy ? 2 : 1, unarmed: true}});
+      options: {shots: frenzy ? 2 : 1, unarmed: true, ...(actorFlags.length && {attackerFlags: actorFlags})}});
   }
   const profile = {
     parry: sys.stats.parry.value, toughness: sys.stats.toughness.value,
@@ -339,6 +350,12 @@ export function actorCombatProfile(actor) {
     woundsOrFatigueIgnored: sys.woundsOrFatigue?.ignored ?? 0, attackModifiers, damageModifier,
     spirit: actorTrait(actor, sys.attributes.spirit), vigor: actorTrait(actor, sys.attributes.vigor), attacks
   };
+  if (supportedDefenses.length) {
+    profile.flags = actorFlags;
+    profile.damageDefenses = supportedDefenses.map(({selector, value, predicate, ownerFlags}) => ({selector, value: Number(value), predicate, ownerFlags}));
+  }
+  if (regeneration.length) profile.regeneration = regeneration.map(({label, ...rule}) => rule)
+    .sort((a, b) => b.modifier - a.modifier || Number(b.removeShaken) - Number(a.removeShaken));
   if (tactics.length) profile.tactics = tactics;
   const undeadTag = doc => String(doc.flags?.[EFFECTS]?.tags ?? "").split(",").some(tag => tag.trim().toLowerCase() === "undead");
   if (undeadTag(actor) || actor.itemTypes.ability?.some(item => item.system?.swid === "undead" || undeadTag(item))) profile.undead = true;
@@ -358,7 +375,11 @@ let ratingCharacters = 0;
 export function estimateActor(actor) {
   const data = actorCombatProfile(actor);
   const woundCap = game.settings.get("swade", "woundCap") ? 4 : 0;
-  const key = JSON.stringify([data.profile, woundCap]);
+  // The fixed CR opponents have no flag-based defenses. Outgoing flag changes
+  // still reach the encounter forecast through the profile without invalidating CR.
+  const key = JSON.stringify([data.profile, woundCap], function (field, value) {
+    return field === "attackerFlags" || field === "flags" && this.mode ? undefined : value;
+  });
   let rating = ratings.get(key);
   if (!rating) {
     rating = creatureRating(data.profile, woundCap);

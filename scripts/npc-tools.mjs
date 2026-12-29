@@ -17,8 +17,10 @@ function encounterSnapshot(actor, rating) {
     if (resource) pools[resource.key] = system.powerPoints?.[resource.key.slice(3)]?.value ?? resource.capacity;
   }
   const {hasLevelHeaded, hasImpLevelHeaded, hasQuick, hasHesitant} = system.initiative ?? {};
+  const regeneration = profile.regeneration?.length ? game.modules.get(EFFECTS)?.api?.regenerationStatus?.(actor) : null;
   return {profile, initiative: {hasLevelHeaded, hasImpLevelHeaded, hasQuick, hasHesitant},
-    wounds: system.wounds.value, shaken: system.status?.isShaken,
+    wounds: regeneration?.down ? profile.wounds + 1 : system.wounds.value, shaken: system.status?.isShaken,
+    ...(regeneration?.suppression && {suppression: regeneration.suppression}),
     fatigue: Math.max(0, (system.fatigue?.value ?? 0) - (system.fatigue?.ignored ?? 0)),
     bennies: actor.isWildcard ? system.bennies.value : 0, pools};
 }
@@ -51,7 +53,12 @@ function refreshThreat(app, root, ratings = new Map()) {
     const fallback = rating.rated === false;
     side.cr += fallback ? MIN_CR : rating.cr;
     side.count++;
-    if (!combatant.isDefeated && !combatant.isIncapacitated && !actor.system.status?.isIncapacitated) {
+    const active = !combatant.isDefeated && !combatant.isIncapacitated && !actor.system.status?.isIncapacitated;
+    const regeneration = !active && actor.type === "npc" ? game.modules.get(EFFECTS)?.api : null;
+    const recovery = regeneration?.regenerationStatus?.(actor);
+    const canRecover = recovery?.down && !recovery.fatal && !recovery.suppression
+      && (rating.profile?.regeneration ?? regeneration?.regenerationRules?.(actor))?.some(rule => rule.whileIncapacitated);
+    if (active || canRecover) {
       side.active.push(combatant);
       side.strength += fallback ? advancementStrength(MIN_CR) : rating.strength;
     }
