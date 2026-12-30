@@ -14,7 +14,7 @@ test("Smite applies power flags and cast trappings to its chosen weapon while ac
   globalThis.Hooks = {on: (hook, listener) => hooks.set(hook, listener)};
   globalThis.game = {modules: new Map([["swade-better-effects", {api: {getFlags: (item, _token, {powerTrappings}) => {
     assert.equal(item, spell);
-    return ["holy", ...(powerTrappings ?? []).map(name => `trapping-${name}`)];
+    return ["smite", ...(powerTrappings ?? []).map(name => `trapping-${name}`)];
   }}}]])};
   registerFantasyCompanion();
   const actor = {effects: []};
@@ -28,11 +28,11 @@ test("Smite applies power flags and cast trappings to its chosen weapon while ac
     hooks.get("swadeBetterEffectsAutomaticFlags")(item, result);
     return result;
   };
-  apply(["light"]);
-  assert.deepEqual(flags(weapon), ["holy", "trapping-light"]);
+  apply(["holy"]);
+  assert.deepEqual(flags(weapon), ["smite", "trapping-holy", "holy"]);
   assert.deepEqual(flags({...weapon, id: "axe"}), []);
   apply(["fire"]);
-  assert.deepEqual(flags(weapon), ["holy", "trapping-fire"]);
+  assert.deepEqual(flags(weapon), ["smite", "trapping-fire", "fire"]);
   effect.active = false;
   assert.deepEqual(flags(weapon), []);
 });
@@ -53,6 +53,20 @@ test("Sneak Attack replaces Assassin once, and Smite follows its selected weapon
     weaponDamageRules(other, actor, {...weapon, id: "other"}, companion);
     assert.deepEqual(other.attackerRules.map(r => r.value), [2]);
   }
+});
+
+test("native Smite records its magical bonus without adding the damage again", () => {
+  const weapon = {type: "weapon", id: "bow", system: {actions: {trait: "Shooting"}}};
+  const {data} = powerEffect(power("smite"), {target: {items: new Map([[weapon.id, weapon]])}, subject: weapon.id,
+    smite: {isHeavy: true, damageModifier: 6, armorPierce: 4}});
+  assert.deepEqual(data.system.changes.map(change => [change.key, change.value]), [
+    ["@Weapon{bow}[system.isHeavyWeapon]", true], ["@Weapon{bow}[system.ap]", 4]
+  ]);
+  data.flags["swade-better-setting"].fantasyCompanion.nativeDamage = true;
+  const context = {rollType: "damage"};
+  weaponDamageRules(context, {effects: [{...data, active: true}]}, weapon, true);
+  assert.deepEqual(context.attackerRules, []);
+  assert.equal(context.magicalDamageBonus, 6);
 });
 
 test("Quickness and raised Speed add distinct Better Effects changes only to Speed", () => {

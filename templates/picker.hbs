@@ -5,9 +5,9 @@
   {{#if loading}}<p role="status">{{#if loadingMessage}}{{loadingMessage}}{{else}}{{localize "swade-better-setting.UI.Loadingchoices_747544a156"}}{{/if}}</p>{{/if}}
   {{#if notice}}<p class="hint" role="status">{{notice}}</p>{{/if}}
   <div class="sbs-results">
-    {{#each sections}}
+    {{#*inline "pickerGroup"}}
       <section class="sbs-group">
-        {{#if label}}<h3>{{label}}</h3>{{/if}}
+        {{#if label}}{{#if nested}}<h4>{{label}}</h4>{{else}}<h3>{{label}}</h3>{{/if}}{{/if}}
         <ol class="unmarked-list">
           {{#each rows}}
             <li class="sbs-row {{#if excluded}}sbs-setting-excluded{{/if}}" data-name="{{name}}">
@@ -20,6 +20,14 @@
           {{/each}}
         </ol>
       </section>
+    {{/inline}}
+    {{#each sections}}
+      {{#if groups}}
+        <section class="sbs-group-section">
+          <h3>{{label}}</h3>
+          {{#each groups}}{{> pickerGroup nested=true}}{{/each}}
+        </section>
+      {{else}}{{> pickerGroup}}{{/if}}
     {{/each}}
     <p class="sbs-empty" hidden>{{emptyMessage}}</p>
   </div>

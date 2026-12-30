@@ -1,7 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {advancementDieLimit, advancementPath, ancestrySkillMaximum, canAdvanceAttribute, creationDefaults, fitsGrant, formatTraitDie, isAdvancementDraftUpdate, projectTraitDie,
+import {advancementDieLimit, advancementPath, ancestrySkillMaximum, awardPowerRank, boostTrait, canAdvanceAttribute, creationDefaults, fitsGrant, formatTraitDie, grantSlots, isAdvancementDraftUpdate, projectTraitDie,
   rankAt, skillAdvanceCost, skillAdvancementDieLimit, skillCost, startingBudget, unmetEdgeRequirements, withinAdvancementDieLimit} from "../scripts/advancement-rules.mjs";
+
+test("award schedules keep legacy timing and use numbered advances for recurring and one-off awards", () => {
+  const grants = [
+    {id: "initial", when: "initial", count: 1}, {id: "later", when: "advance", count: 1},
+    {id: "always", when: "both", count: 1}, {id: "recurring", when: "everyNth", nth: 3, count: 2},
+    {id: "once", when: "onceNth", nth: 6, count: 1}, {id: "invalid", when: "everyNth", nth: 0, count: 1}
+  ];
+  const at = number => grantSlots({grants}, number).map(grant => grant.slot);
+  assert.deepEqual(at(0), ["initial-0", "always-0"]);
+  assert.deepEqual(at(1), ["later-0", "always-0"]);
+  assert.deepEqual(at(3), ["later-0", "always-0", "recurring-0", "recurring-1"]);
+  assert.deepEqual(at(6), ["later-0", "always-0", "recurring-0", "recurring-1", "once-0"]);
+  assert.deepEqual(at(9), at(3));
+});
+
+test("power awards can use the actor's rank, a fixed maximum or no rank limit", () => {
+  assert.equal(awardPowerRank({maxRank: "actor"}, 1), 1);
+  assert.equal(awardPowerRank({maxRank: "0"}, 1), 0);
+  assert.equal(awardPowerRank({maxRank: "4"}, 1), 4);
+  assert.equal(awardPowerRank({maxRank: "any"}, 1), undefined);
+});
+
+test("a trait award adds one step without mutating the paid allocation", () => {
+  const skill = {value: 0, baseDie: {sides: 0}, liveDie: {sides: 0}, ...advancementDieLimit(12, 0)};
+  assert.equal(boostTrait(skill).value, 4);
+  const attribute = {value: 12, baseDie: {sides: 10}, liveDie: {sides: 10}, ...advancementDieLimit(12, 10)};
+  assert.equal(formatTraitDie(boostTrait(attribute).displayDie), "d12+1");
+  assert.equal(attribute.value, 12);
+  assert.equal(boostTrait({...attribute, ...advancementDieLimit(10, 10)}), null);
+});
 
 test("only standalone draft updates can skip combat and party recalculations", () => {
   const draft = {id: "initial"};

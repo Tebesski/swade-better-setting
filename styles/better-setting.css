@@ -189,6 +189,9 @@
 .sbs-group { margin-bottom: 16px; }
 .sbs-group h3 { margin: 0 0 6px; padding-bottom: 6px; border-bottom: 1px solid var(--color-border-light-primary); }
 .sbs-group ol { margin: 0; padding: 0; list-style: none; }
+.sbs-group-section > h3 { margin: 0 0 8px; }
+.sbs-group-section > .sbs-group { margin-block-end: 10px; }
+.sbs-group h4 { margin: 0 0 4px; padding-block-end: 4px; border-bottom: 1px solid var(--color-border-light-primary); }
 .sbs-row { display: flex; align-items: center; gap: 5px; margin: 3px 0; }
 .sbs-row button { margin: 0; min-height: 34px; }
 .sbs-row .sbs-preview-choice { flex: none; }

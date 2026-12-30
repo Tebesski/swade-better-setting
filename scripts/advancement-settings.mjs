@@ -2,16 +2,14 @@ import {t} from "./i18n.mjs";
 import {MODULE_ID, normalizeName} from "./skills.mjs";
 import {loadItemCatalog} from "./item-browser-catalog.mjs";
 import {availabilityKey, excludedSettingItems} from "./setting-availability.mjs";
-import {creationDefaults} from "./advancement-rules.mjs";
-import {initializeLibrary} from "./library.mjs";
-import {ChoicePicker} from "./picker.mjs";
+import {awardSchedules, creationDefaults, skillKey} from "./advancement-rules.mjs";
+import {initializeLibrary, librarySkill} from "./library.mjs";
+import {ChoicePicker, SkillPicker} from "./picker.mjs";
 import {sourceFilterNames} from "./compendium-sources.mjs";
 
 export const advancementLabel = (key, data) => t(`${MODULE_ID}.Advancement.${key}`, data);
 const l = advancementLabel;
 export const advancementRules = () => game.settings.get(MODULE_ID, "advancementRules");
-export const grantSlots = (rules, initial) => rules.grants.filter(grant => grant.when === (initial ? "initial" : "advance"))
-  .flatMap(grant => Array.from({length: grant.count}, (_, index) => ({...grant, slot: `${grant.id}-${index}`})));
 
 function element(tag, text, attributes = {}) {
   const node = document.createElement(tag);
@@ -129,11 +127,43 @@ async function openRules() {
   const addGrant = (grant = {when: "initial", type: "edge", count: 1, categories: ""}) => {
     const box = element("fieldset", "");
     const when = element("select", ""), type = element("select", "");
-    for (const value of ["initial", "advance"]) when.append(option(value, l(`When_${value}`), value === grant.when));
-    for (const value of ["edge", "hindrance"]) type.append(option(value, l(`Kind_${value}`), value === grant.type));
+    for (const value of awardSchedules) when.append(option(value, l(`When_${value}`), value === grant.when));
+    for (const value of ["edge", "hindrance", "power", "attributeBoost", "skillBoost"]) type.append(option(value, l(`Kind_${value}`), value === grant.type));
+    const nth = number(grant.nth ?? 1, Number.MAX_SAFE_INTEGER);
+    nth.min = 1;
+    const nthRow = row(l("AdvanceNumber"), nth);
+    const maxRank = element("select", "");
+    maxRank.append(option("actor", l("ActorRank")), option("any", l("AnyRank")));
+    for (const [index, rank] of CONFIG.SWADE.ranks.entries()) maxRank.append(option(String(index), game.i18n.localize(rank)));
+    maxRank.value = String(grant.maxRank ?? "actor");
+    if (!maxRank.value) maxRank.value = "actor";
+    const rankRow = row(l("MaximumPowerRank"), maxRank);
+    const target = element("select", "");
+    target.append(option("", l("AnyAttribute")));
+    for (const [key, attr] of Object.entries(CONFIG.SWADE.attributes)) target.append(option(key, game.i18n.localize(attr.long)));
+    target.value = grant.target ?? "";
+    const targetRow = row(l("Attributes"), target);
+    const skillControls = element("div", "", {className: "sbs-adv-actions"});
+    const skillRow = row(l("Skills"), skillControls);
+    const note = element("textarea", "", {value: grant.note ?? "", rows: 2});
     const count = number(grant.count, 20);
-    const categories = element("input", "", {type: "text", value: grant.categories, placeholder: l("CategoriesExample")});
+    const categories = element("input", "", {type: "text", value: grant.categories ?? "", placeholder: l("CategoriesExample")});
     const fixed = element("input", "", {type: "text", value: grant.uuid ?? "", placeholder: l("OptionalItemUuid")});
+    const editor = {box, id: grant.id ?? foundry.utils.randomID(), when, type, count, categories, fixed, nth, maxRank, target, note, skill: grant.skill};
+    const chooseSkill = action(editor.skill?.name ?? l("AnySkill"), () => new SkillPicker({onSelect: async (_name, {key}) => {
+      const item = await librarySkill(key);
+      if (!item || !box.isConnected) return;
+      editor.skill = {uuid: item.uuid, key: skillKey(item), name: item.name};
+      chooseSkill.textContent = item.name;
+      clearSkill.hidden = false;
+    }}).render({force: true}));
+    const clearSkill = action(l("AnySkill"), () => {
+      editor.skill = null;
+      chooseSkill.textContent = l("AnySkill");
+      clearSkill.hidden = true;
+    });
+    clearSkill.hidden = !editor.skill;
+    skillControls.append(chooseSkill, clearSkill);
     const fixedRow = row(l("FixedGrant"), fixed);
     fixedRow.append(action(l("Choose"), async () => {
       const selection = type.value;
@@ -147,11 +177,19 @@ async function openRules() {
         onSelect: uuid => { fixed.value = uuid; }}).render({force: true});
     }));
     const categoryRow = row(l("Categories"), categories);
-    const visibility = () => { categoryRow.hidden = type.value !== "edge"; };
+    const visibility = () => {
+      nthRow.hidden = !["everyNth", "onceNth"].includes(when.value);
+      categoryRow.hidden = type.value !== "edge";
+      fixedRow.hidden = !["edge", "hindrance"].includes(type.value);
+      rankRow.hidden = type.value !== "power";
+      targetRow.hidden = type.value !== "attributeBoost";
+      skillRow.hidden = type.value !== "skillBoost";
+    };
+    when.addEventListener("change", visibility);
     type.addEventListener("change", () => { fixed.value = ""; visibility(); }); visibility();
-    box.append(row(l("When"), when), row(l("Type"), type), row(l("Count"), count), categoryRow, fixedRow,
+    box.append(row(l("When"), when), nthRow, row(l("Type"), type), row(l("Count"), count), rankRow, targetRow, skillRow, categoryRow, fixedRow, row(l("GMNote"), note),
       action(l("Remove"), () => { box.remove(); editors.splice(editors.findIndex(editor => editor.box === box), 1); }));
-    editors.push({box, id: grant.id ?? foundry.utils.randomID(), when, type, count, categories, fixed}); grants.append(box);
+    editors.push(editor); grants.append(box);
   };
   rules.grants.forEach(addGrant);
   content.append(action(l("AddGrant"), () => addGrant()));
@@ -161,9 +199,16 @@ async function openRules() {
     classes: ["sbs-setting-dialog", "sbs-adv-menu"], content: "<div data-adv-menu></div>",
     buttons: [{action: "save", label: l("Save"), callback: () => game.settings.set(MODULE_ID, "advancementRules", {
       ...Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, value(input)])),
-      grants: editors.filter(editor => value(editor.count)).map(({id, when, type, count, categories, fixed}) =>
-        ({id, when: when.value, type: type.value, count: fixed.value.trim() ? 1 : value(count),
-          uuid: fixed.value.trim(), categories: type.value === "edge" && !fixed.value.trim() ? categories.value.trim() : ""}))
+      grants: editors.filter(editor => value(editor.count)).map(({id, when, type, count, categories, fixed, nth, maxRank, target, skill, note}) => {
+        const uuid = ["edge", "hindrance"].includes(type.value) ? fixed.value.trim() : "";
+        return {id, when: when.value, type: type.value, count: uuid ? 1 : value(count), uuid,
+          categories: type.value === "edge" && !uuid ? categories.value.trim() : "",
+          ...(["everyNth", "onceNth"].includes(when.value) ? {nth: Math.max(1, value(nth))} : {}),
+          ...(type.value === "power" ? {maxRank: maxRank.value} : {}),
+          ...(type.value === "attributeBoost" && target.value ? {target: target.value} : {}),
+          ...(type.value === "skillBoost" && skill ? {skill} : {}),
+          ...(note.value.trim() ? {note: note.value.trim()} : {})};
+      })
     })}, {action: "cancel", label: l("Cancel")}]});
   await dialog.render({force: true});
   dialog.element.querySelector("[data-adv-menu]").replaceWith(content);

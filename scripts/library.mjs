@@ -50,7 +50,7 @@ export async function librarySkillIndex() {
   const pack = await libraryPack();
   let pending = indexReads.get(pack);
   if (!pending) {
-    pending = boundedRead(() => pack.getIndex({fields: ["type", "system.isCoreSkill"]}))
+    pending = boundedRead(() => pack.getIndex({fields: ["type", "system.isCoreSkill", "system.attribute"]}))
       .then(index => index.filter(entry => entry.type === "skill" && !pack.invalidDocumentIds?.has(entry._id)))
       .finally(() => indexReads.delete(pack));
     indexReads.set(pack, pending);

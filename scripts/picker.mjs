@@ -69,6 +69,9 @@ export class ChoicePicker extends HandlebarsApplicationMixin(ApplicationV2) {
         group.hidden = !count;
         visible += count;
       }
+      for (const section of this.element.querySelectorAll(".sbs-group-section")) {
+        section.hidden = !section.querySelector(".sbs-group:not([hidden])");
+      }
       this.element.querySelector(".sbs-empty").hidden = !!visible || this.loading;
     };
     if (!this.pageSize) search.addEventListener("input", filter);
@@ -162,7 +165,7 @@ export class SkillPicker extends ChoicePicker {
       const blocked = excluded.has(uuid);
       if (blocked && !game.user.isGM) continue;
       const core = !!item.system?.isCoreSkill;
-      skills.push({key: item._id, uuid, favoriteKey: `skill:${item._id}`, name: item.name, img: item.img,
+      skills.push({key: item._id, uuid, favoriteKey: `skill:${item._id}`, name: item.name, img: item.img, attribute: item.system?.attribute,
         excluded: blocked, detail: core ? coreLabel : "", core, kind: "skill"});
     }
     skills.sort((a, b) => a.name.localeCompare(b.name));
@@ -173,12 +176,21 @@ export class SkillPicker extends ChoicePicker {
     const entries = [...attributes, ...skills].map(item => ({...item, starred: favorites.has(item.favoriteKey)}));
     this.entries = entries;
     const manage = this.mode === "manage";
-    const section = (label, rows) => ({label, rows: rows.map(item => ({...item, canStar: true, canManage: manage && game.user.isGM && !getPack()?.locked}))});
-    const sections = [section("Starred", entries.filter(item => item.starred))];
-    if (this.mode === "traits") sections.push(section("Attributes", entries.filter(item => item.kind === "attribute" && !item.starred)));
-    sections.push(section(sbsI18n("swade-better-setting.UI.CoreSkills_f0518e5e8d"), entries.filter(item => item.kind === "skill" && item.core && !item.starred)));
-    sections.push(section("Skills", entries.filter(item => item.kind === "skill" && !item.core && !item.starred)));
-    return {...context, notice, canCreate: !!this.onCreate, sections: sections.filter(group => group.rows.length),
+    const canManage = manage && game.user.isGM && !pack?.locked;
+    const section = (label, rows) => ({label, rows: rows.map(item => ({...item, canStar: true, canManage}))});
+    const labels = Object.entries(CONFIG.SWADE.attributes).map(([key, attr]) => [key, game.i18n.localize(attr.long)]);
+    const grouped = (label, rows) => {
+      const byAttribute = new Map([...labels, ["", ""]].map(([key]) => [key, []]));
+      for (const skill of rows) (byAttribute.get(skill.attribute) ?? byAttribute.get("")).push(skill);
+      const groups = [...labels, ["", sbsI18n(`${MODULE_ID}.Advancement.NoLinkedAttribute`)]].flatMap(([key, title]) =>
+        byAttribute.get(key).length ? [section(title, byAttribute.get(key))] : []);
+      return {label, groups};
+    };
+    const sections = [section(sbsI18n(`${MODULE_ID}.Advancement.Starred`), entries.filter(item => item.starred))];
+    if (this.mode === "traits") sections.push(section(sbsI18n(`${MODULE_ID}.Advancement.Attributes`), entries.filter(item => item.kind === "attribute" && !item.starred)));
+    sections.push(grouped(sbsI18n("swade-better-setting.UI.CoreSkills_f0518e5e8d"), entries.filter(item => item.kind === "skill" && item.core && !item.starred)));
+    sections.push(grouped(sbsI18n(`${MODULE_ID}.Advancement.Skills`), entries.filter(item => item.kind === "skill" && !item.core && !item.starred)));
+    return {...context, notice, canCreate: !!this.onCreate, sections: sections.filter(group => group.groups?.length || group.rows?.length),
       searchLabel: sbsI18n("swade-better-setting.UI.Searchskillsandtraits_fea072e056"), emptyMessage: sbsI18n("swade-better-setting.UI.Nomatchingskillsortraits_110e325902")};
   }
   async _onRender(context, options) {

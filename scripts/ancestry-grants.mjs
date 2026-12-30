@@ -43,7 +43,7 @@ function itemGrant(grant) {
     : E(l("DropGrantedItem"))}</div>`;
 }
 
-async function openGrant(grant, ancestry) {
+export async function openAncestryGrant(grant, ancestry) {
   if (!grant) return;
   const uuid = grant.native?.uuid ?? grant.uuid;
   const linked = uuid && await boundedRead(() => foundry.utils.fromUuid(uuid)).catch(() => null);
@@ -51,7 +51,8 @@ async function openGrant(grant, ancestry) {
   if (!grant.source) throw new Error(l("Unavailable"));
   const cls = CONFIG[grant.documentName]?.documentClass;
   if (!cls) throw new Error(l("Unavailable"));
-  const preview = new cls({...grant.source, _id: randomID()});
+  const preview = new cls({...grant.source, _id: randomID(),
+    ...(grant.documentName === "Item" ? {ownership: {[game.user.id]: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER}} : {})});
   const sheet = preview.sheet;
   sheet.options.editable = false;
   return sheet.render({force: true});
@@ -183,7 +184,7 @@ export function renderAncestryGrants(item, parent, editable) {
     if (!control) return;
     const command = control.dataset.ancestryGrant;
     if (command === "openItem") {
-      void openGrant(locate(read(), control).grant, item).catch(report);
+      void openAncestryGrant(locate(read(), control).grant, item).catch(report);
       return;
     }
     if (!editable) return;

@@ -22,8 +22,38 @@ export function rankRequirement(value, names = []) {
   const index = names.findIndex(rank => normalizeName(rank) === name);
   return index >= 0 ? index : standardRanks.indexOf(name.split(".").at(-1));
 }
+
+export const awardSchedules = ["initial", "advance", "both", "everyNth", "onceNth"];
+
+export function grantSlots(rules, number) {
+  return rules.grants.filter(grant => {
+    const nth = Number(grant.nth);
+    switch (grant.when) {
+      case "initial": return number === 0;
+      case "advance": return number > 0;
+      case "both": return true;
+      case "everyNth": return number > 0 && Number.isSafeInteger(nth) && nth > 0 && number % nth === 0;
+      case "onceNth": return number > 0 && number === nth;
+      default: return false;
+    }
+  }).flatMap(grant => Array.from({length: grant.count}, (_, index) => ({...grant, slot: `${grant.id}-${index}`})));
+}
+
+export function awardPowerRank(grant, rank) {
+  if (grant.maxRank === "any") return undefined;
+  const limit = rankRequirement(grant.maxRank);
+  return limit < 0 ? rank : limit;
+}
 export const traitStep = sides => sides >= 4 ? (sides - 2) / 2 : 0;
 export const fromStep = step => step ? step * 2 + 2 : 0;
+export const isTraitAward = type => type === "attributeBoost" || type === "skillBoost";
+
+export function boostTrait(row) {
+  const value = fromStep(traitStep(row.value) + 1);
+  if (!withinAdvancementDieLimit(row, value)) return null;
+  return {...row, value, displayDie: projectTraitDie(value, row.baseDie, row.liveDie)};
+}
+
 export function projectTraitDie(value, baseDie, liveDie) {
   if (!value) return {sides: 0, modifier: 0};
   const baseSides = Number(baseDie.sides);

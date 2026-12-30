@@ -80,9 +80,9 @@ try {
   assert.ok(await page.locator(".sbs-row:visible").count() >= 32, "Clearing a search after starring restores all entries");
   assert.equal(await page.locator(".sbs-group").first().locator("h3").innerText(), "Starred");
   await page.locator('.sbs-group').first().getByRole("button", {name: "Shooting", exact: true}).click();
-  await page.waitForFunction(() => qa.pc.items.getName("Shooting")?.sheet.rendered);
-  await page.evaluate(() => qa.pc.items.getName("Shooting").sheet.close());
-  pass("actor picker searches and stars skills, then opens the new embedded skill for editing");
+  await page.waitForFunction(() => qa.pc.items.getName("Shooting"));
+  assert.equal(await page.evaluate(() => !!qa.pc.items.getName("Shooting")?.sheet.rendered), false);
+  pass("actor picker searches, stars and adds skills without opening their sheets");
 
   const localSkillId = await page.evaluate(async () => {
     const skill = await Item.create({name: `${qa.prefix} Fieldcraft`, type: "skill", system: {die: {sides: 8}}}, {parent: qa.pc});

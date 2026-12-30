@@ -442,7 +442,12 @@ export function registerFantasyCompanion() {
     const smite = effect.flags?.[SETTING]?.[FANTASY];
     if (smite?.key !== "smite" || !smite.subject) return;
     const effects = game.modules.get(EFFECTS)?.api;
-    smite.weaponFlags = effects?.getFlags(item, undefined, {powerTrappings: cast.trappings?.power}) ?? [];
+    const trappings = cast.trappings?.power;
+    const effective = effects?.getFlags(item, undefined, {powerTrappings: trappings}) ?? [];
+    const excluded = new Set(effects?.normalizeFlags?.(item.flags?.[EFFECTS]?.excludedTags ?? []) ?? []);
+    const bare = trappings ? effective.filter(flag => flag.startsWith("trapping-")).map(flag => flag.slice(9))
+      .filter(flag => !excluded.has(flag)) : [];
+    smite.weaponFlags = [...new Set([...effective, ...bare])];
   });
   Hooks.on("swadeBetterEffectsAutomaticFlags", (item, flags) => {
     if (item.type === "weapon") flags.push(...smiteWeaponFlags(item));
@@ -456,7 +461,7 @@ export function registerFantasyCompanion() {
   Hooks.on("swadeRollDamage", (actor, item, _roll, modifiers) => {
     if (item?.type !== "weapon" || game.modules.get(EFFECTS)?.api?.supportsWeaponDamageRules) return;
     const smite = active(actor, "smite").find(effect => rule(effect).subject === item.id);
-    if (smite) append(modifiers, smite.name, rule(smite).value);
+    if (smite && !rule(smite).nativeDamage) append(modifiers, smite.name, rule(smite).value);
   });
   Hooks.on("swadeBetterEffectsTraitAdjustment", modifyAttack);
   Hooks.on("swadeBetterEffectsEquipmentFlags", (actor, equipment) => {

@@ -2,17 +2,18 @@ import {MODULE_ID, normalizeName} from "./skills.mjs";
 import {librarySkill} from "./library.mjs";
 import {SkillPicker} from "./picker.mjs";
 import {installAncestryGrantCompatibility, renderAncestryProperties} from "./ancestry-advancement.mjs";
+import {openAncestryGrant} from "./ancestry-grants.mjs";
 import {openNPCFeatureDraft} from "./creation.mjs";
 import {openItemBrowser} from "./item-browser.mjs";
 import {loadItemCatalog} from "./item-browser-catalog.mjs";
 import {excludedSettingItems} from "./setting-availability.mjs";
 import {advancementLabel as l} from "./advancement-settings.mjs";
-import {fitsGrant, formatTraitDie, fromStep, projectTraitDie, rankAt, skillKey, traitStep, traitStepCost, withinAdvancementDieLimit} from "./advancement-rules.mjs";
+import {fitsGrant, formatTraitDie, fromStep, isTraitAward, projectTraitDie, rankAt, skillKey, traitStep, traitStepCost, withinAdvancementDieLimit} from "./advancement-rules.mjs";
 import {actorItemData, advanceHistory, applyAdvance, createItem, newDraft, powerAllowed,
   prepareAdvance, queueAdvancement, readAdvancement, recoverAdvance, removeAdvance, resolveChoice, resolveDraftChoice, writeAdvancement,
   writeAdvancementDraft} from "./advancement-plan.mjs";
 import {advanceItemReferences, advancementUndo, captureAdvance, initialHistoryId} from "./advancement-history.mjs";
-import {chosenAncestrySkillDie} from "./ancestry-grant-data.mjs";
+import {chosenAncestrySkillDie, nativeAncestryGrants} from "./ancestry-grant-data.mjs";
 
 const panels = new WeakMap();
 const E = value => foundry.utils.escapeHTML(String(value ?? ""));
@@ -59,7 +60,8 @@ function traitControl(row, kind, initial) {
   const canRaise = (withinAdvancementDieLimit(row, next) || next <= row.anyOneMax) && (initial || row.value === row.before);
   const cost = row.cost ? info(l(kind === "skill" && row.cost.mode !== "fixed" ? "SkillStepCosts" : "TraitStepCosts",
     {cost: traitStepCost(1, row.cost), above: traitStepCost(2, row.cost)})) : "";
-  return `<div class="sbs-adv-trait"><span>${label}${kind === "attribute" ? info(l(`Attribute_${row.key}`)) : ""}${cost}</span>
+  const skill = kind === "skill" && `data-adv-skill="${E(row.key)}"`;
+  return `<div class="sbs-adv-trait" ${skill || ""}><span>${label}${kind === "attribute" ? info(l(`Attribute_${row.key}`)) : ""}${cost}</span>
     <span class="sbs-adv-die">${button("lower", "−", `${data} aria-label="${E(l("Lower", {name: row.name}))}"`, "", !canLower)}
     <output>${formatTraitDie(row.displayDie)}</output>${button("raise", "+", `${data} aria-label="${E(l("Raise", {name: row.name}))}"`, "", !canRaise)}</span></div>`;
 }
@@ -95,18 +97,46 @@ function startingPowers(picks) {
   }).join("");
 }
 
-function grantSections(grants) {
-  if (!grants.length) return "";
-  const rows = grants.map(grant => {
-    const caption = l(`Kind_${grant.type}`) + (grant.categories ? ` · ${grant.categories}` : "");
-    return `<div class="sbs-adv-grant"><b>${E(caption)}</b>${grant.pick ? picksSection([grant.pick])
-      : button("chooseGrant", l("Choose"), `data-slot="${E(grant.slot)}"`, "plus")}</div>`;
-  });
-  return section("grants", l("Grants"), rows.join(""), grants.filter(grant => !grant.pick).length, true);
+function boostText(boost) {
+  return l("AwardBoostResult", boost);
 }
 
-function ancestryGrantsMarkup({active, choices, picks, limits}) {
-  if (!active.length && !choices.length) return "";
+function grantSections(plan) {
+  const {grants, attributes, traits} = plan;
+  if (!grants.length) return "";
+  const rows = grants.map(grant => {
+    const caption = l(`Kind_${grant.type}`) + (grant.categories ? ` · ${grant.categories}` : "")
+      + (grant.type === "power" ? ` · ${l("MaximumPowerRank")}: ${grant.rank == null ? l("AnyRank") : rankLabel(grant.rank)}` : "");
+    const backgrounds = grant.backgrounds ?? [];
+    const background = !backgrounds.length ? "" : grant.pick || backgrounds.length === 1
+      ? `<small>${E(grant.pick?.award?.name ?? backgrounds[0].name)}</small>`
+      : `<select aria-label="${E(l("ArcaneBackground"))}" data-award-background>${backgrounds.map(entry =>
+        `<option value="${E(entry.key)}">${E(entry.name)}</option>`).join("")}</select>`;
+    const data = `data-slot="${E(grant.slot)}"`;
+    let choice = grant.pick ? picksSection([grant.pick]) : button("chooseGrant", l("Choose"), data, "plus");
+    if (isTraitAward(grant.type)) {
+      const fixed = grant.target || grant.skill;
+      const attribute = grant.type === "attributeBoost";
+      const options = attribute ? attributes : traits;
+      const selected = grant.boost?.key ?? "";
+      const name = grant.boost?.name ?? grant.skill?.name ?? attributes.find(row => row.key === grant.target)?.name;
+      const display = grant.boost ? `${itemIcon(grant.boost.img)}${E(boostText(grant.boost))}` : E(name);
+      const matches = options.some(row => row.key === selected);
+      choice = (display ? `<span class="sbs-adv-item-label">${display}</span>` : "") + (fixed ? "" : `<div class="sbs-adv-actions">
+        <select aria-label="${E(l(`Kind_${grant.type}`))}" data-adv-field="awardBoost" ${data}>
+          <option value="">${E(l("Choose"))}</option>
+          ${selected && !matches ? `<option value="${E(selected)}" selected>${E(name)}</option>` : ""}
+          ${options.map(row => `<option value="${E(row.key)}" ${row.key === selected ? "selected" : ""}>${E(row.name)}</option>`).join("")}
+        </select>${attribute ? "" : button("chooseBoostSkill", l("ChooseSkill"), data, "list")}</div>`);
+    }
+    return `<div class="sbs-adv-grant"><b>${E(caption)}</b>${background}${choice}${gmNoteMarkup(grant.note)}</div>`;
+  });
+  return section("grants", l("Grants"), rows.join(""), grants.filter(grant => !grant.pick && !grant.boost).length, true);
+}
+
+function ancestryGrantsMarkup(ancestry, {active, choices, picks, limits}) {
+  const native = ancestry ? nativeAncestryGrants(ancestry._source) : [];
+  if (!active.length && !choices.length && !native.length) return "";
   const dieLabel = sides => formatTraitDie(projectTraitDie(sides, {sides: 0}, {sides: 0}));
   const startingSkill = (name, sides, key) => {
     const die = dieLabel(sides);
@@ -132,16 +162,27 @@ function ancestryGrantsMarkup({active, choices, picks, limits}) {
     const text = describe(grant);
     const pick = picks.get(grant.id);
     const label = pick && grant.type === "chooseSkill" ? startingSkill(pick.name, chosenAncestrySkillDie(grant, pick), skillKey(pick)) : pick?.name ?? text;
-    return `<li>${picks.has(grant.id) ? button("ancestryPick", label,
-      `data-grant="${E(grant.id)}"`, pick?.img ? "" : "list", false, pick?.img)
-      : `<span class="sbs-adv-item-label">${itemIcon(grant.source?.img ?? grant.skill?.source?.img)}${E(text)}</span>`}</li>`;
+    const data = `data-grant="${E(grant.id)}"`;
+    const feature = grant.type === "item" ? grant : grant.skill;
+    if (picks.has(grant.id) && !pick) return `<li>${button("ancestryPick", label, data, "list")}</li>`;
+    const view = pick || feature?.uuid || feature?.source;
+    const img = pick?.img ?? feature?.source?.img;
+    return `<li>${view ? button("ancestryFeature", label, `class="sbs-adv-history-item" ${data}`, "", false, img)
+      : `<span class="sbs-adv-item-label">${itemIcon(img)}${E(label)}</span>`}
+      ${pick ? button("ancestryPick", "", `${data} aria-label="${E(l("Choose"))}" data-tooltip="${E(l("Choose"))}"`, "list") : ""}</li>`;
   }).join("")}</ul>` : "";
   const selectors = choices.map(choice => `<fieldset><legend>${E(choice.name || l("GrantChoice"))}</legend>
     ${choice.options.map((option, index) => `${button("ancestryOption", option.name || l("AncestryOption", {number: index + 1}),
       `class="sbs-ancestry-option" data-choice="${E(choice.id)}" data-option="${E(option.id)}" aria-pressed="${choice.selected === option.id}"`)}
       ${list(option.grants)}`).join("")}
     </fieldset>`).join("");
-  return section("ancestry-grants", l("AncestryGrants"), list(direct) + selectors, choices.filter(choice => !choice.selected).length, true);
+  const nativeItems = native.length ? `<ul class="sbs-adv-ancestry-grants unmarked-list">${native.map((grant, index) => {
+    const item = ancestry.actor?.items.find(item => item.grantedBy?.id === ancestry.id && item._stats?.compendiumSource === grant.uuid);
+    const indexed = item ?? foundry.utils.fromUuidSync(grant.uuid, {strict: false});
+    return `<li>${button("ancestryFeature", grant.mutation?.name ?? indexed?.name ?? grant.name ?? grant.uuid,
+      `class="sbs-adv-history-item" data-native-grant="${index}"`, "", false, grant.mutation?.img ?? indexed?.img ?? grant.img)}</li>`;
+  }).join("")}</ul>` : "";
+  return section("ancestry-grants", l("AncestryGrants"), nativeItems + list(direct) + selectors, choices.filter(choice => !choice.selected).length, true);
 }
 
 function initialDraft(actor, plan) {
@@ -163,7 +204,7 @@ function initialDraft(actor, plan) {
     ${ancestry ? button("embeddedPreview", "", `class="sbs-adv-ancestry-info" data-id="${E(ancestry.id)}" aria-label="${E(l("Info"))}"`, "circle-info") : ""}
     <div class="sbs-adv-ancestry-menu" hidden></div></div>
     ${hindranceCounter(badge(budget.remaining, l("UnspentHindrancePoints", {count: budget.remaining})))}${overspent}
-    ${ancestryGrantsMarkup(plan.ancestryGrants)}
+    ${ancestryGrantsMarkup(ancestry, plan.ancestryGrants)}
     ${section("attributes", l("Attributes"), `${points("HindranceBuyAttribute", budget.extraAttributes && l("ExtraAttributeSteps", {count: budget.extraAttributes}))}
       <p>${E(l("PointUse", {used: budget.attributeUsed, total: rules.attributes}))}</p><div class="sbs-adv-traits">${attributes.map(row => traitControl(row, "attribute", true)).join("")}</div>`, attr, true)}
     ${section("skills", l("Skills"), `${points("HindranceBuySkill", budget.extraSkills && l("ExtraSkillPoints", {count: budget.extraSkills}))}${ancestrySkillHint(plan)}
@@ -177,7 +218,7 @@ function initialDraft(actor, plan) {
       <li>${E(l("HindranceOnePointHint"))}</li></ul>
       ${picksSection(paid.filter(pick => pick.type === "hindrance"))}
       ${button("chooseHindrance", l("ChooseHindrance"), "", "plus")}`)}
-    ${grantSections(plan.grants)}${startingPowers(picks)}`;
+    ${grantSections(plan)}${startingPowers(picks)}`;
 }
 
 function warningMarkup(issues, edgeWarnings) {
@@ -215,7 +256,7 @@ function subsequentDraft(actor, plan, draft) {
   }
   if (draft.mode === "bank") body = `<p class="hint">${E(l("HindranceAdvanceHint"))}</p>`;
   return `<label class="sbs-adv-mode">${E(l("AdvanceChoice"))}<select data-adv-field="mode">${choices}</select></label>${body}
-    ${grantSections(plan.grants)}${startingPowers(plan.picks)}`;
+    ${grantSections(plan)}${startingPowers(plan.picks)}`;
 }
 
 function historyItems(actor, record) {
@@ -226,7 +267,8 @@ function historyItems(actor, record) {
 function historyItem(item) {
   const name = item.major === undefined ? item.name : l("HistoryHindrance", {
     name: item.name.replace(/ \((?:major|minor)\)$/i, ""), severity: l(item.major ? "Major" : "Minor")});
-  return item.id ? `<button type="button" class="sbs-adv-history-item" data-adv="embeddedPreview" data-id="${E(item.id)}">${itemIcon(item.img)}<span>${E(name)}</span></button>` : E(name);
+  return item.id ? `<button type="button" class="sbs-adv-history-item" data-adv="embeddedPreview" data-id="${E(item.id)}"
+    ${item.effect ? 'data-kind="effect"' : ""}>${itemIcon(item.img)}<span>${E(name)}</span></button>` : E(name);
 }
 
 function historyItemGroups(items, initial) {
@@ -249,7 +291,7 @@ function historyControls(id, note, draft = false) {
 }
 
 const historyDisplay = entry => entry && [entry.id, entry.mode, entry.notes, entry.ancestry, entry.ancestryOptions,
-  entry.attributes, entry.skills, entry.gmNote, entry.items, entry.picks, entry.existing, entry.changes, entry.reducedHindrance, entry.attention];
+  entry.attributes, entry.skills, entry.gmNote, entry.items, entry.picks, entry.existing, entry.changes, entry.reducedHindrance, entry.attention, entry.awards];
 
 function historyChanges(record, actor) {
   if (record?.changes) return record.changes;
@@ -276,13 +318,23 @@ function historyMarkup(state, actor, native) {
   const controls = (id, tracked) => {
     const attention = tracked?.attention;
     const warnings = attention ? warningMarkup(attention.issues, attention.edgeWarnings) : "";
-    return (warnings ? `<section><strong>${E(l("AttentionAtApply"))}</strong>${warnings}</section>` : "")
+    const awards = tracked?.awards?.length ? `<div class="sbs-adv-applied-awards"><strong>${E(l("Grants"))}</strong>
+      ${tracked.awards.map(({name, note, boost}) => `<div>${itemIcon(boost?.img)}${E(boost ? boostText(boost) : name)}${gmNoteMarkup(note)}</div>`).join("")}</div>` : "";
+    return awards + (warnings ? `<section><strong>${E(l("AttentionAtApply"))}</strong>${warnings}</section>` : "")
       + historyControls(id, state.gmNotes?.[id] ?? tracked?.gmNote);
   };
   if (initial || native.length) {
+    const items = historyItems(actor, initial);
+    const shown = new Set(items.map(item => item.id));
+    const added = field => new Set((initial?.undo ?? []).flatMap(record => record[field]?.added ?? []));
+    const otherItems = [...added("Item")].map(id => actor.items.get(id)).filter(item => item
+      && !shown.has(item.id) && !["ancestry", "skill"].includes(item.type));
+    const effects = [...added("ActiveEffect")].map(id => actor.effects.get(id)).filter(Boolean);
+    const otherGrants = [...otherItems.map(historyItem),
+      ...effects.map(effect => historyItem({id: effect.id, name: effect.name, img: effect.img, effect: true}))].join(", ");
     const data = [[l("Ancestry"), E(initial?.ancestry)], [l("AncestryGrants"), E(initial?.ancestryOptions?.join(", "))],
       [l("Attributes"), E(initial?.attributes?.join(", "))], [l("Skills"), E(initial?.skills?.join(", "))],
-      ...historyItemGroups(historyItems(actor, initial), true)];
+      ...historyItemGroups(items, true), [l("RecordedItems"), otherGrants]];
     const body = !initial || initial.existing ? `<p>${E(l("ExistingBuild"))}</p>`
       : `<dl>${data.filter(([, value]) => value).map(([label, value]) => `<dt>${E(label)}</dt><dd>${value}</dd>`).join("")}</dl>`;
     blocks.push(section(initialHistoryId, l("Initial"), body + controls(initialHistoryId, initial)));
@@ -372,6 +424,7 @@ async function drawPanel(panel) {
     panel.historyKey = historyKey;
   }
   if (panel.form !== form) {
+    if (ui.context === panel.skillMenu) void panel.skillMenu.close({animate: false});
     panel.formRoot.innerHTML = form;
     panel.form = form;
   }
@@ -400,6 +453,39 @@ function changeDraft(panel, expected, edit) {
     await writeAdvancementDraft(panel.actor, draft);
     await drawPanel(panel);
   });
+}
+
+function installAdvancerSkillMenu(panel) {
+  const rowFor = target => panel.plan?.traits.find(row => row.key === target.dataset.advSkill);
+  const canRemove = row => !!row?.uuid && !row.item && !row.uuid.startsWith("ancestry-grant-");
+  const document = panel.root.ownerDocument;
+  const dismiss = event => {
+    if (ui.context !== menu) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void menu.close({animate: false});
+  };
+  const menu = new foundry.applications.ux.ContextMenu.implementation(panel.root, "[data-adv-skill]", [
+    {label: l("View"), icon: "fa-solid fa-eye", onClick: (_event, target) => {
+      const row = rowFor(target);
+      const item = row?.item ?? row?.source;
+      if (row?.uuid?.startsWith("draft:")) return handleClick(panel, {dataset: {adv: "preview", uuid: row.uuid, type: "skill"}}).catch(report);
+      return item?.sheet?.render({force: true});
+    }},
+    {label: l("Remove"), icon: "fa-solid fa-trash", visible: target => panel.actor.isOwner && canRemove(rowFor(target)),
+      onClick: (_event, target) => {
+        const row = rowFor(target);
+        const {draft} = readAdvancement(panel.actor, {clone: false});
+        if (!draft || !canRemove(row)) return;
+        return changeDraft(panel, draft.id, pending => {
+          pending.skills = pending.skills.filter(skill => skill.key !== row.key);
+          if (pending.ancestrySkillChoice?.key === row.key) pending.ancestrySkillChoice = null;
+        }).catch(report);
+      }}
+  ], {fixed: true, jQuery: false,
+    onOpen: () => document.addEventListener("contextmenu", dismiss, {capture: true}),
+    onClose: () => document.removeEventListener("contextmenu", dismiss, true)});
+  panel.skillMenu = menu;
 }
 
 async function loadAncestries(panel, trigger) {
@@ -484,12 +570,12 @@ function draftPick(panel, draft, uuid, slot) {
   return pick;
 }
 
-async function chooseItem(panel, kind, {grant, edge, slot} = {}) {
+async function chooseItem(panel, kind, {grant, edge, slot, awardBackground} = {}) {
   const {actor} = panel;
   const pending = readAdvancement(actor, {clone: false}).draft;
   if (!pending) return;
   const select = (draft, item, uuid) => {
-    if (kind === "power") {
+    if (kind === "power" && !grant) {
       const pick = draftPick(panel, draft, edge, slot);
       const cap = panel.plan.picks.find(entry => entry.uuid === edge && (entry.slot ?? "") === (slot ?? ""))?.powerLimit ?? 0;
       if (!pick || (pick.powers?.length ?? 0) >= cap || !powerAllowed(item, panel.plan.rank)) throw new Error(l("PowerLimit"));
@@ -497,14 +583,19 @@ async function chooseItem(panel, kind, {grant, edge, slot} = {}) {
       return;
     }
     if (grant && !fitsGrant(item, grant)) throw new Error(l("Unavailable"));
+    if (kind === "power" && grant) {
+      const current = panel.plan.grants.find(entry => entry.slot === grant.slot);
+      if (!current?.backgrounds.some(entry => entry.key === awardBackground) || !powerAllowed(item, current.rank)) throw new Error(l("Unavailable"));
+    }
     if (!draft.initial && !grant && draft.mode !== "edge") throw new Error(l("DraftChanged"));
     const grantSlot = grant?.slot ?? "";
     if (grantSlot || !draft.initial) draft.picks = draft.picks.filter(pick => grantSlot ? pick.slot !== grantSlot : pick.slot);
     if (!draft.picks.some(pick => pick.uuid === uuid && pick.slot === grantSlot)) draft.picks.push({
-      uuid, type: kind, slot: grantSlot, major: !!item.system.isMajor, powers: []
+      uuid, type: kind, slot: grantSlot, major: !!item.system.isMajor, powers: [], ...(awardBackground ? {awardBackground} : {})
     });
   };
-  const browser = await openItemBrowser(actor, kind, {selectionOnly: true, maxRank: ["edge", "power"].includes(kind) ? panel.plan.rank : undefined,
+  const maxRank = kind === "power" && grant ? grant.rank : ["edge", "power"].includes(kind) ? panel.plan.rank : undefined;
+  const browser = await openItemBrowser(actor, kind, {selectionOnly: true, maxRank,
     filterRow: grant ? row => fitsGrant({type: row.facets.type, facets: row.facets}, grant) : undefined,
     onSelect: async item => {
       await changeDraft(panel, pending.id, draft => select(draft, item, item.uuid));
@@ -576,9 +667,29 @@ async function handleClick(panel, control) {
     return item?.sheet?.render({force: true});
   }
   if (adv === "embeddedPreview") {
-    const item = actor.items.get(id);
+    const item = (kind === "effect" ? actor.effects : actor.items).get(id);
     if (!item) return ui.notifications.warn(l("HistoryItemUnavailable"));
     return item.sheet?.render({force: true});
+  }
+  if (adv === "ancestryFeature") {
+    const ancestry = actor.ancestry;
+    if (!ancestry || !plan) return;
+    if (control.dataset.nativeGrant !== undefined) {
+      const grant = nativeAncestryGrants(ancestry._source)[Number(control.dataset.nativeGrant)];
+      const owned = grant && actor.items.find(item => item.grantedBy?.id === ancestry.id && item._stats?.compendiumSource === grant.uuid);
+      return owned ? owned.sheet.render({force: true}) : openAncestryGrant({native: grant}, ancestry);
+    }
+    const grantId = control.dataset.grant;
+    const pick = plan.ancestryGrants.picks.get(grantId);
+    if (pick) {
+      const saved = draft?.ancestryGrants?.picks?.[grantId];
+      if (saved?.startsWith("draft:")) return handleClick(panel, {dataset: {adv: "preview", uuid: saved, type: pick.type}});
+      return pick.sheet.render({force: true});
+    }
+    const grant = plan.ancestryGrants.active.find(row => row.id === grantId) ?? plan.ancestryGrants.choices
+      .flatMap(choice => choice.options.flatMap(option => option.grants)).find(row => row.id === grantId);
+    const feature = grant?.type === "item" ? grant : grant?.skill && {...grant.skill, documentName: "Item"};
+    return openAncestryGrant(feature, ancestry);
   }
   if (!actor.isOwner || control.disabled) return;
   if (adv === "gmNote" || adv === "draftNote") return editGMNote(panel, id, adv === "draftNote");
@@ -599,9 +710,18 @@ async function handleClick(panel, control) {
   if (adv === "chooseHindrance") return chooseItem(panel, "hindrance");
   if (adv === "chooseGrant") {
     const grant = plan.grants.find(entry => entry.slot === slot);
-    if (grant) return chooseItem(panel, grant.type, {grant});
+    if (grant) return chooseItem(panel, grant.type, {grant, awardBackground:
+      control.closest(".sbs-adv-grant").querySelector("[data-award-background]")?.value ?? grant.backgrounds?.[0]?.key});
   }
   if (adv === "choosePower") return chooseItem(panel, "power", {edge, slot});
+  if (adv === "chooseBoostSkill" && draft) return new SkillPicker({onSelect: async (_name, choice) => {
+    const item = await librarySkill(choice.key);
+    if (!item) throw new Error(l("Unavailable"));
+    await changeDraft(panel, draft.id, pending => {
+      if (!panel.plan.grants.some(grant => grant.slot === slot && grant.type === "skillBoost" && !grant.skill)) throw new Error(l("DraftChanged"));
+      (pending.boosts ??= {})[slot] = {key: skillKey(item), uuid: item.uuid};
+    });
+  }}).render({force: true});
   if (adv === "ancestryPick") {
     const grantId = control.dataset.grant;
     const grant = plan.ancestryGrants.active.find(grant => grant.id === grantId);
@@ -717,6 +837,15 @@ async function handleChange(panel, input) {
   if (!draft || !actor.isOwner) return;
   return changeDraft(panel, draft.id, pending => {
     const field = input.dataset.advField;
+    if (field === "awardBoost") {
+      const {slot} = input.dataset;
+      const grant = panel.plan.grants.find(grant => grant.slot === slot);
+      if (!grant || !isTraitAward(grant.type) || grant.skill || grant.target) return false;
+      const rows = grant.type === "attributeBoost" ? panel.plan.attributes : panel.plan.traits;
+      const row = rows.find(row => row.key === input.value);
+      if (!row && input.value) return false;
+      (pending.boosts ??= {})[slot] = row ? {key: row.key, uuid: row.uuid} : null;
+    }
     if (field === "mode") {
       pending.mode = input.value; pending.attributes = null; pending.attributeBaselines = {}; pending.skills = [];
       pending.ancestrySkillChoice = null;
@@ -756,7 +885,11 @@ export function installCharacterAdvancement() {
     panelRoot.append(history, formRoot);
     const panel = {app, actor, root: panelRoot, host, history, formRoot, version: 0};
     panels.set(app, panel);
-    if (old) old.version++;
+    if (old) {
+      old.version++;
+      if (ui.context === old.skillMenu) void old.skillMenu.close({animate: false});
+    }
+    installAdvancerSkillMenu(panel);
     panelRoot.addEventListener("click", event => {
       const control = event.target.closest("button[data-adv]");
       if (!control) return;

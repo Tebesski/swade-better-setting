@@ -151,6 +151,10 @@
 .sbs-adv-body .sbs-adv-ancestry-grants { list-style: none; padding-inline-start: 0; }
 .sbs-adv-picks label { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; }
 .sbs-adv-grant { justify-content: space-between; flex-wrap: wrap; }
+.sbs-adv-grant > .sbs-adv-gm-note { flex-basis: 100%; }
+.sbs-adv-grant :is(select, button) { width: auto; max-width: 100%; }
+[data-adv-skill] { cursor: context-menu; }
+.sbs-adv-applied-awards { display: grid; gap: .3rem; }
 .sbs-adv-ancestry { flex-wrap: wrap; }
 .sbs-adv-ancestry > [data-adv="ancestries"] { flex: 0 1 auto; width: auto; justify-content: flex-start; }
 .sbs-adv-ancestry > .sbs-adv-ancestry-info { flex: none; width: auto; }

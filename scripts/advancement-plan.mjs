@@ -1,6 +1,6 @@
 import {MODULE_ID, normalizeName, skillData} from "./skills.mjs";
 import {excludedSettingItems, inSetting} from "./setting-availability.mjs";
-import {advancementRules, advancementLabel as l, grantSlots} from "./advancement-settings.mjs";
+import {advancementRules, advancementLabel as l} from "./advancement-settings.mjs";
 import {arcaneBackground} from "./arcane-backgrounds.mjs";
 import {ancestryGrantSelection, chosenAncestrySkillDie, mergeAncestryLimits} from "./ancestry-grant-data.mjs";
 import {addEffectToActor} from "./token-drops.mjs";
@@ -8,7 +8,7 @@ import {EFFECT_TEMPLATE} from "./item-browser-data.mjs";
 import {boundedRead} from "./bestiary-catalog.mjs";
 import {advanceItemReference, advancementUndo, captureAdvance, initialHistoryId, legacyAdvanceUndo, removeAdvancePlan,
   revertAdvanceChanges, withAncestrySkillBaselines} from "./advancement-history.mjs";
-import {advancementDieLimit, advancementFlag, advancementPath, ancestrySkillMaximum, canAdvanceAttribute, fitsGrant, formatTraitDie, projectTraitDie, rankAt, rankRequirement, skillAdvanceCost,
+import {advancementDieLimit, advancementFlag, advancementPath, ancestrySkillMaximum, awardPowerRank, boostTrait, canAdvanceAttribute, fitsGrant, formatTraitDie, grantSlots, isTraitAward, projectTraitDie, rankAt, rankRequirement, skillAdvanceCost,
   skillAdvancementDieLimit, skillKey, startingBudget, traitStep, unmetEdgeRequirements, withinAdvancementDieLimit} from "./advancement-rules.mjs";
 
 const powersId = "swade-better-powers";
@@ -83,7 +83,7 @@ export const actorItemData = skillData;
 const rawDie = item => Number(item._source?.system.die?.sides ?? item.system.die.sides);
 const rankNames = () => CONFIG.SWADE.ranks.map(name => game.i18n.localize(name));
 export const powerAllowed = (power, rank, names = rankNames()) =>
-  rankRequirement(power.system?.rank ?? power.facets?.rank, names) <= rank;
+  rank == null || rankRequirement(power.system?.rank ?? power.facets?.rank, names) <= rank;
 
 function updateNativeHistory(actor, draft, type, notes, rank) {
   const list = structuredClone(nativeAdvances(actor));
@@ -99,13 +99,56 @@ function updateNativeHistory(actor, draft, type, notes, rank) {
   return list;
 }
 
+async function applyTraitAwards({draft, awards, attributes, traits, limits, ancestrySkillChoice, resolve, issues}) {
+  if (!awards.length) return {slots: [], finalAttributes: attributes, finalTraits: traits};
+  const finalAttributes = new Map(attributes.map(row => [row.key, row]));
+  const finalSkills = new Map(traits.map(row => [row.key, row]));
+  const selections = awards.map(award => award.skill ?? draft.boosts?.[award.slot]);
+  const sources = new Map();
+  for (const [index, award] of awards.entries()) {
+    const selection = selections[index];
+    if (award.type === "skillBoost" && selection?.uuid && !finalSkills.has(selection.key) && !sources.has(selection.uuid)) {
+      sources.set(selection.uuid, resolve(selection.uuid, "skill"));
+    }
+  }
+  const slots = [];
+  for (const [index, award] of awards.entries()) {
+    const selection = selections[index];
+    const attribute = award.type === "attributeBoost";
+    const key = attribute ? award.target ?? selection?.key : selection?.key;
+    const rows = attribute ? finalAttributes : finalSkills;
+    let row = rows.get(key);
+    if (!attribute && !row && selection?.uuid) {
+      const source = await sources.get(selection.uuid);
+      if (source && skillKey(source) === key) {
+        row = {key, name: source.name, source, before: 0, value: 0, baseDie: {sides: 0},
+          liveDie: {sides: 0, modifier: source.system.die.modifier},
+          ...skillAdvancementDieLimit(limits, source, 0, 0, ancestrySkillChoice?.key)};
+      }
+    }
+    const next = row && boostTrait(row);
+    if (next) {
+      const before = formatTraitDie(row.displayDie ?? {sides: 0});
+      const after = formatTraitDie(next.displayDie);
+      slots.push({...award, boost: {key, name: row.name, before, after, img: (row.item ?? row.source)?.img}});
+      rows.set(key, next);
+      if (next.value > next.max) issues.push(l("ConfirmDieIncrease", {name: row.name, die: after}));
+    } else slots.push(award);
+  }
+  return {slots, finalAttributes: [...finalAttributes.values()], finalTraits: [...finalSkills.values()]};
+}
+
 export async function prepareAdvance(actor, state) {
   const {draft} = state, rules = advancementRules();
   const initial = draft.initial;
   let excluded;
   const resolve = (uuid, type) => uuid ? resolveDraftChoice(draft, uuid, type, {excluded: excluded ??= excludedSettingItems()}) : null;
   const number = initial ? 0 : completedAdvances(actor) + 1;
-  const rank = rankAt(number), grants = grantSlots(rules, initial), issues = [];
+  const rank = rankAt(number), scheduled = grantSlots(rules, number), issues = [];
+  const grants = scheduled.filter(grant => grant.type !== "power" && !isTraitAward(grant.type));
+  const traitAwards = scheduled.filter(grant => isTraitAward(grant.type));
+  const powerGrants = scheduled.filter(grant => grant.type === "power");
+  const powerSlots = new Set(powerGrants.map(grant => grant.slot));
   if (initial && !actor.ancestry) issues.push(l("ChooseAncestry"));
   const rawActor = actor._source.system;
   const ancestryFlags = actor.ancestry?.flags?.[MODULE_ID];
@@ -166,7 +209,7 @@ export async function prepareAdvance(actor, state) {
   const byAttribute = Object.fromEntries(attributes.map(data => [data.key, data.effective]));
   const remove = actor.items.get(draft.hindrance);
   const chosen = draft.picks.filter(pick => !pick.slot?.startsWith(ownedBackgroundSlot) && !pick.slot?.startsWith(ancestrySlot)
-    && !grants.some(grant => grant.slot === pick.slot && grant.uuid));
+    && !powerSlots.has(pick.slot) && !pick.awardBackground && !grants.some(grant => grant.slot === pick.slot && grant.uuid));
   for (const grant of grants.filter(grant => grant.uuid)) chosen.push({
     uuid: grant.uuid, type: grant.type, slot: grant.slot, fixed: true,
     powers: draft.picks.find(pick => pick.slot === grant.slot && pick.uuid === grant.uuid)?.powers ?? [],
@@ -259,8 +302,36 @@ export async function prepareAdvance(actor, state) {
     const major = item?.system.severity === "either" ? pick.major ?? !!item.system.isMajor : !!item?.system.isMajor;
     return {...pick, item, major};
   });
-  const applicableGrants = grants.map(grant => ({...grant, pick: picks.find(pick => pick.slot === grant.slot)}));
-  if (applicableGrants.some(grant => !grant.pick?.item || !fitsGrant(grant.pick.item, grant))) issues.push(l("MissingGrants"));
+  const names = rankNames();
+  if (powerGrants.length) {
+    const backgrounds = [
+      ...(actor.itemTypes.edge ?? []).filter(edge => edge.system.isArcaneBackground).map(edge => ({key: edge.id, name: edge.name, edge})),
+      ...picks.filter(pick => pick.type === "edge" && pick.item?.system.isArcaneBackground).map(pick =>
+        ({key: `draft-background:${pick.slot ?? ""}:${pick.uuid}`, name: pick.item.name, pick}))
+    ];
+    if (backgrounds.length) {
+      const byBackground = new Map(backgrounds.map(background => [background.key, background]));
+      for (const grant of powerGrants) grants.push({...grant, backgrounds, rank: awardPowerRank(grant, rank)});
+      const powerRules = new Map(grants.filter(grant => grant.type === "power").map(grant => [grant.slot, grant]));
+      const selected = draft.picks.filter(pick => powerRules.has(pick.slot));
+      await Promise.all([...new Set(selected.map(pick => pick.uuid))].map(async uuid => {
+        if (!sources.has(uuid)) sources.set(uuid, await resolve(uuid, "power"));
+      }));
+      for (const pick of selected) {
+        const item = sources.get(pick.uuid);
+        const background = byBackground.get(pick.awardBackground);
+        if (!background || !item || !powerAllowed(item, powerRules.get(pick.slot).rank, names)) continue;
+        picks.push({...pick, type: "power", item, award: background});
+      }
+    }
+  }
+  const {slots: boostSlots, finalAttributes, finalTraits} = await applyTraitAwards({draft, awards: traitAwards,
+    attributes, traits, limits, ancestrySkillChoice, resolve, issues});
+  const pickedSlots = new Map(picks.filter(pick => pick.slot).map(pick => [pick.slot, pick]));
+  const resolvedSlots = new Map([...grants.map(grant => ({...grant, pick: pickedSlots.get(grant.slot)})), ...boostSlots]
+    .map(grant => [grant.slot, grant]));
+  const applicableGrants = scheduled.flatMap(({slot}) => resolvedSlots.has(slot) ? [resolvedSlots.get(slot)] : []);
+  if (applicableGrants.some(grant => isTraitAward(grant.type) ? !grant.boost : !grant.pick?.item || !fitsGrant(grant.pick.item, grant))) issues.push(l("MissingGrants"));
   if (picks.some(pick => !pick.item || pick.slot && !pick.ancestryGrant && !grants.some(grant => grant.slot === pick.slot))) issues.push(l("Unavailable"));
 
   const stagedItems = picks.map(pick => pick.item).filter(Boolean);
@@ -279,8 +350,9 @@ export async function prepareAdvance(actor, state) {
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const edgeWarnings = [];
-  const names = rankNames();
-  const skillsForRequirements = Object.fromEntries(traits.map(row => [row.key, row.displayDie.sides]));
+  const skillsForRequirements = Object.fromEntries(finalTraits.map(row => [row.key, row.displayDie.sides]));
+  const attributesForRequirements = Object.fromEntries(finalAttributes.map(row =>
+    [row.key, row.value + Number(row.liveDie.sides) - Math.min(12, row.before)]));
   const nativeGrantReads = new Map();
   for (const pick of picks) {
     if (!pick.item) continue;
@@ -296,14 +368,14 @@ export async function prepareAdvance(actor, state) {
     const item = pick.item;
     if (item.type === "edge" && (!pick.ancestryGrant || pick.requireEligibility)) {
       const unmet = unmetEdgeRequirements(item.system.requirements, {rank, rankNames: names, wildcard: actor.system.wildcard,
-        attributes: byAttribute, skills: skillsForRequirements, items: allItems, exclude: item, ancestry: actor.ancestry});
+        attributes: attributesForRequirements, skills: skillsForRequirements, items: allItems, exclude: item, ancestry: actor.ancestry});
       if (unmet.length && pick.requireEligibility) issues.push(l("AncestryEdgeRequirement"));
       if (unmet.length) edgeWarnings.push({name: item.name, groups: unmet.map(group => group.map(requirement => {
         const {type, selector, value, label} = requirement;
         if (type === "attribute" || type === "skill") {
-          const row = (type === "attribute" ? attributes : traits).find(trait => trait.key === selector);
+          const row = (type === "attribute" ? finalAttributes : finalTraits).find(trait => trait.key === selector);
           const name = row?.name || label || selector;
-          const sides = (type === "attribute" ? byAttribute : skillsForRequirements)[selector];
+          const sides = (type === "attribute" ? attributesForRequirements : skillsForRequirements)[selector];
           return l(sides ? "TraitRequirement" : "UntrainedRequirement", {
             name, die: String(value).replace(/^d/i, ""), actual: formatTraitDie({sides})
           });
@@ -378,7 +450,7 @@ export async function prepareAdvance(actor, state) {
     if (budget.attributeUsed < rules.attributes || budget.skillUsed < rules.skills) warnings.push(l("UnspentCreationPoints"));
   }
   const attention = {issues: [...new Set(warnings)], edgeWarnings};
-  return {initial, number, rank, rules, attributes, traits, changedAttributes, changedSkills, picks, grants: applicableGrants, attention,
+  return {initial, number, rank, rules, attributes, traits, finalAttributes, finalTraits, picks, grants: applicableGrants, attention,
     budget, remove, notes, type, edgeWarnings, ancestrySkillLimit, ancestrySkillChoice, ancestryGrants, grantedEffects, skillBonuses,
     issues: [...new Set(issues)]};
 }
@@ -389,8 +461,8 @@ export async function applyAdvance(actor, state, confirm) {
   const plan = await prepareAdvance(actor, state);
   if (confirm && !await confirm(plan)) return;
   const validDie = value => Number.isSafeInteger(value) && value >= 4 && value % 2 === 0;
-  const attributes = plan.changedAttributes.filter(row => validDie(row.value));
-  const skills = plan.changedSkills.filter(row => validDie(row.value) || (plan.initial && row.value === 0));
+  const attributes = plan.finalAttributes.filter(row => row.value !== row.before && validDie(row.value));
+  const skills = plan.finalTraits.filter(row => row.value !== row.before && (validDie(row.value) || (plan.initial && row.value === 0)));
   const before = captureAdvance(actor);
   const skillUpdates = [], newSkills = [];
   let bankUsed;
@@ -413,8 +485,15 @@ export async function applyAdvance(actor, state, confirm) {
       }
     }
     if (skillUpdates.length) await actor.updateEmbeddedDocuments("Item", skillUpdates, {render: false});
+    const backgroundEntries = new Map();
     for (const pick of plan.picks) {
       if (!pick.item) continue;
+      if (pick.award) {
+        const {edge, pick: backgroundPick} = pick.award;
+        if (edge && !backgroundEntries.has(edge)) backgroundEntries.set(edge, await castingEntry(actor, edge, arcaneBackground(edge)));
+        await createItem(actor, powerForEntry(pick.item, backgroundEntries.get(edge ?? backgroundPick)));
+        continue;
+      }
       const source = actorItemData(pick.item);
       if (pick.type === "hindrance" && source.system.severity === "either") source.system.major = pick.major;
       if (pick.background?.configured) {
@@ -422,7 +501,7 @@ export async function applyAdvance(actor, state, confirm) {
         source.flags[MODULE_ID].arcaneBackground = {...pick.background};
       }
       const item = await createItem(actor, source);
-      if (pick.background) await addStartingPowers(actor, item, pick);
+      if (pick.background) backgroundEntries.set(pick, await addStartingPowers(actor, item, pick));
     }
     for (const effect of plan.grantedEffects) {
       const added = await addEffectToActor(actor, effect, {authored: true});
@@ -456,14 +535,16 @@ export async function applyAdvance(actor, state, confirm) {
     const undo = [advancementUndo(before, after), ...(plan.initial ? (draft.ancestryEdits ?? []).toReversed() : [])];
     const added = new Set(undo.flatMap(record => record.Item.added));
     const items = actor.items.filter(item => added.has(item.id) && uniqueTypes.has(item.type)).map(advanceItemReference);
-    const tracked = {items, undo, gmNote: draft.gmNote ?? "", previousSkillChoice: state.ancestrySkillChoice ?? null};
+    const awards = plan.grants.flatMap(({note, boost, pick}) => boost || note && pick?.item
+      ? [{note, boost, name: boost?.name ?? pick.item.name}] : []);
+    const tracked = {items, undo, awards, gmNote: draft.gmNote ?? "", previousSkillChoice: state.ancestrySkillChoice ?? null};
     if (plan.attention.issues.length || plan.attention.edgeWarnings.length) tracked.attention = plan.attention;
     if (plan.initial) {
       state.initial = {...tracked, ancestry: actor.ancestry?.name ?? "",
         ancestryOptions: plan.ancestryGrants.choices.filter(choice => choice.selected).map(choice => choice.options.find(option => option.id === choice.selected)?.name
           || l("AncestryOption", {number: choice.options.findIndex(option => option.id === choice.selected) + 1})),
-        attributes: plan.attributes.map(row => `${row.name} ${formatTraitDie(row.displayDie)}`),
-        skills: plan.traits.filter(row => row.value).map(row => `${row.name} ${formatTraitDie(row.displayDie)}`)};
+        attributes: plan.finalAttributes.map(row => `${row.name} ${formatTraitDie(row.displayDie)}`),
+        skills: plan.finalTraits.filter(row => row.value).map(row => `${row.name} ${formatTraitDie(row.displayDie)}`)};
       if (actor.ancestry) state.ancestryGrants = {ancestry: actor.ancestry.id,
         selected: draft.ancestryGrants?.ancestry === actor.ancestry.id ? draft.ancestryGrants.selected ?? {} : {},
         skillBonuses: plan.skillBonuses};
@@ -476,7 +557,7 @@ export async function applyAdvance(actor, state, confirm) {
         changes, ...(hindrance ? {reducedHindrance} : {}),
         ...(bankUsed ? {bankUsed} : {})});
     }
-    if (plan.ancestrySkillChoice && plan.changedSkills.some(row =>
+    if (plan.ancestrySkillChoice && skills.some(row =>
       row.key === plan.ancestrySkillChoice.key && row.anyOneMax > row.normalMax && row.value > row.normalMax)) {
       state.ancestrySkillChoice = plan.ancestrySkillChoice;
     }
@@ -568,24 +649,31 @@ export async function createItem(actor, data) {
   return item;
 }
 
-async function addStartingPowers(actor, edge, pick) {
+async function castingEntry(actor, edge, background) {
   const api = game.modules.get(powersId)?.api;
   const entry = await api?.ensureArcaneBackground?.(edge);
-  const background = pick.background;
   const arcane = entry?.arcane ?? (background.configured ? background.entryName : background.trait || background.entryName);
   if (!api?.ensureArcaneBackground && !background.noPowerPoints && !Object.hasOwn(actor._source.system.powerPoints ?? {}, arcane)) {
     await actor.update({system: {powerPoints: {[arcane]: {value: background.powerPoints, max: background.powerPoints}}}}, {render: false});
   }
-  const trait = entry?.trait || background.trait;
-  const name = arcane === "general" ? "" : arcane;
+  return {arcane: arcane === "general" ? "" : arcane, trait: entry?.trait || background.trait};
+}
+
+function powerForEntry(power, {arcane, trait}) {
+  const data = actorItemData(power);
+  data.system.arcane = arcane;
+  data.system.actions = {...data.system.actions, trait};
+  return data;
+}
+
+async function addStartingPowers(actor, edge, pick) {
+  const entry = await castingEntry(actor, edge, pick.background);
   const granted = actor.itemTypes.power.filter(power => power.grantedBy?.id === edge.id);
   if (granted.length) await actor.updateEmbeddedDocuments("Item", granted.map(power =>
-    ({_id: power.id, "system.arcane": name, "system.actions.trait": trait})), {render: false});
+    ({_id: power.id, "system.arcane": entry.arcane, "system.actions.trait": entry.trait})), {render: false});
   for (const power of pick.known) {
     if (!power) continue;
-    const data = actorItemData(power);
-    data.system.arcane = name;
-    data.system.actions = {...data.system.actions, trait};
-    await createItem(actor, data);
+    await createItem(actor, powerForEntry(power, entry));
   }
+  return entry;
 }

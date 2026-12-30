@@ -52,7 +52,7 @@ export const rounds = value => ({value, units: "rounds", expiry: "turnEnd"});
 export const hours = value => ({value, units: "hours"});
 
 // These effects use the Companion's success/raise rules. Explicit item automation takes priority.
-export function powerEffect(item, {raised = false, option, target, subject, modifiers = {}, duration = rounds(5)} = {}) {
+export function powerEffect(item, {raised = false, option, target, subject, modifiers = {}, duration = rounds(5), smite} = {}) {
   const key = itemKey(item);
   const tags = [key];
   let statuses;
@@ -62,8 +62,10 @@ export function powerEffect(item, {raised = false, option, target, subject, modi
       const weapon = target?.items?.get(subject);
       if (!weapon || weapon.type !== "weapon") return null;
       const greater = !!modifiers["greater-smite"];
-      data = {subject: weapon.id, value: 2 + (raised ? 2 : 0) + (greater ? 2 : 0),
-        changes: greater ? [change(`@Weapon{${weapon.id}}[system.isHeavyWeapon]`, true)] : []};
+      const changes = [];
+      if (smite?.isHeavy ?? greater) changes.push(change(`@Weapon{${weapon.id}}[system.isHeavyWeapon]`, true));
+      if (smite?.armorPierce) changes.push(add(`@Weapon{${weapon.id}}[system.ap]`, smite.armorPierce));
+      data = {subject: weapon.id, value: smite?.damageModifier ?? 2 + (raised ? 2 : 0) + (greater ? 2 : 0), nativeDamage: false, changes};
       break;
     }
     case "boostlower-trait": {
@@ -214,9 +216,11 @@ export function weaponDamageRules(context, actor, weapon, companion) {
     const data = effect.flags[SETTING][FANTASY];
     return data.key === "smite" && data.subject === weapon.id;
   });
-  if (smite && !rules.some(r => r.selector === "outgoing-damage" && r.label === smite.name)) {
-    const bonus = smite.flags[SETTING][FANTASY].value;
-    rules.push({label: smite.name, selector: "outgoing-damage", type: "add", value: bonus});
+  if (smite) {
+    const {value: bonus, nativeDamage} = smite.flags[SETTING][FANTASY];
+    if (!nativeDamage && !rules.some(r => r.selector === "outgoing-damage" && r.label === smite.name)) {
+      rules.push({label: smite.name, selector: "outgoing-damage", type: "add", value: bonus});
+    }
     context.magicalDamageBonus = bonus;
   }
 }
