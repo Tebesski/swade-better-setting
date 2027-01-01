@@ -43,7 +43,27 @@ export function wrapMethod(object, name, wrapper) {
   object[name] = function (...args) { return wrapper.call(this, original.bind(this), ...args); };
 }
 
-export function installCoreSkills() {
+export function installActorDefaults() {
+  Hooks.on("preCreateActor", actor => {
+    if (actor.type !== "character" && actor.type !== "npc") return;
+    const items = actor.toObject().items ?? [];
+    if (items.some(item => item.type === "weapon" && (item.flags?.[MODULE_ID]?.defaultUnarmed ||
+      normalizeName(item.system?.swid) === "unarmed" || normalizeName(item.name) === "unarmed"))) return;
+    const {EQUIP_STATE, WEAPON_RANGE_TYPE} = CONFIG.SWADE.CONST;
+    const fighting = items.find(item => item.type === "skill" && item.system?.swid === "fighting");
+    items.push({
+      _id: foundry.utils.randomID(),
+      name: "Unarmed",
+      type: "weapon",
+      img: "icons/skills/melee/unarmed-punch-fist.webp",
+      system: {swid: "unarmed", equipStatus: EQUIP_STATE.EQUIPPED, rangeType: WEAPON_RANGE_TYPE.MELEE, damage: "@str",
+        actions: {trait: fighting?.name ?? sbsI18n("swade-better-setting.UI.Fighting_21e2e5c54b")}},
+      flags: {[MODULE_ID]: {defaultUnarmed: true}, "swade-grid-inventory": {naturalWeapon: true},
+        "swade-better-effects": {tags: ["unarmed"]}}
+    });
+    actor.updateSource({items}, {recursive: false});
+  });
+
   for (const type of ["character", "npc"]) {
     const model = CONFIG.Actor.dataModels[type].prototype;
     if (typeof model.getParryBaseSkill === "function") {

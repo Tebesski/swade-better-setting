@@ -333,6 +333,7 @@ export function actorCombatProfile(actor) {
     addAttack({name: item.name, mode, traitName: trait, damage, ap, traitMods: mods,
       damageMods: [system.actions?.dmgMod, ...activeValues(global.damage)], raiseDice,
       options: {...tags, shots: fightingPool ? 2 : rangedShots, recoil: rangedShots > 1 && !edgeIds.has("rock-and-roll"),
+        ...(item.flags?.["swade-better-setting"]?.defaultUnarmed && {unarmed: true}),
         heavyWeapon: !!system.isHeavyWeapon}});
   }
   // Readying a ranged weapon must not take away a trained fighter's

@@ -10,7 +10,7 @@ import {initializeActionLibrary, libraryActions} from "./action-library.mjs";
 import {initializePowerLibraries, openPowerLibraries, registerPowerLibraries} from "./power-library.mjs";
 import {createSkill, initializeDraftSheet} from "./creation.mjs";
 import {ChoicePicker, SkillPicker} from "./picker.mjs";
-import {installCoreSkills, installSheetHooks, openActorSkills, openLibrary} from "./integrations.mjs";
+import {installActorDefaults, installSheetHooks, openActorSkills, openLibrary} from "./integrations.mjs";
 import {installBestiary, openBestiary} from "./bestiary.mjs";
 import {openNPCBuilder} from "./npc-builder.mjs";
 import {installNPCTools} from "./npc-tools.mjs";
@@ -118,7 +118,7 @@ Hooks.once("setup", () => {
   initializeDraftSheet();
   installEncumbrance();
   installBruiseRecovery();
-  installCoreSkills();
+  installActorDefaults();
   installSheetHooks(openCompendium);
   installActorItemBrowsers();
   if (game.system.id === "swade") {
